@@ -10,6 +10,8 @@
 > **Try the full redesigned v0.2.0 app right now in your browser (zero install, all roles, localStorage-backed):**  
 > **[Launch TaktSheet Live Interactive Demo](https://djrien-ai.github.io/taktsheet/)**
 
+![TaktSheet v0.2.0 Animated Walkthrough](./docs/assets/taktsheet-demo.gif)
+
 ---
 
 ## Why TaktSheet Exists
