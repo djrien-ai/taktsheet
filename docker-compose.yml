@@ -1,0 +1,15 @@
+services:
+  taktsheet:
+    build: .
+    container_name: taktsheet
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - TAKTSHEET_DB_PATH=/data/taktsheet.db
+    volumes:
+      - taktsheet_data:/data
+    restart: unless-stopped
+
+volumes:
+  taktsheet_data:

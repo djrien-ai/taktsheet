@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+.vite/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+.env
+.env.local
+.DS_Store
+Thumbs.db
+coverage/
