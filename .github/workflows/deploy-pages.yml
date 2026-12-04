@@ -1,4 +1,4 @@
-name: Deploy Live Demo to GitHub Pages
+name: CI, Docker Smoke Test & Deploy Live Demo
 
 on:
   push:
@@ -44,12 +44,31 @@ jobs:
         with:
           path: ./apps/web/dist
 
+  docker-smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t taktsheet:ci .
+
+      - name: Boot Docker container in production mode & verify health + UI
+        run: |
+          docker run -d --name taktsheet-ci -p 3000:3000 -e TAKTSHEET_MODE=production -e TAKTSHEET_AUTH_SECRET=ci-smoke-test-secret-1234567890 taktsheet:ci
+          sleep 3
+          curl -fsS http://127.0.0.1:3000/api/health | grep '"mode":"production"'
+          curl -fsS http://127.0.0.1:3000/api/health | grep '"initialized":false'
+          curl -fsS http://127.0.0.1:3000/ | grep '<title>TaktSheet'
+          docker logs taktsheet-ci
+          docker rm -f taktsheet-ci
+
   deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, docker-smoke-test]
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
