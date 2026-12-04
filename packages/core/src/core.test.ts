@@ -9,7 +9,8 @@ import {
   getPublicHolidays,
   parseBulkPoPaste,
   proposeWorkingDayCutoffs,
-  ValidationFailedError
+  ValidationFailedError,
+  verifyLicenseKey
 } from "./index.js";
 
 describe("@taktsheet/core deterministic engine", () => {
@@ -19,7 +20,6 @@ describe("@taktsheet/core deterministic engine", () => {
     assert.equal(holidays["2026-11-11"], "Armistice Day");
     assert.equal(holidays["2026-12-25"], "Christmas Day");
 
-    // Dec 2026 -> Jan 2027: Jan 1 is holiday (Fri), Jan 2-3 weekend -> 1st working day Jan 4, 2nd Jan 5, 3rd Jan 6
     const cutoffs = proposeWorkingDayCutoffs("202612", "BE");
     assert.equal(cutoffs.consultantCutoff, "2027-01-05");
     assert.equal(cutoffs.approverCutoff, "2027-01-06");
@@ -38,10 +38,8 @@ describe("@taktsheet/core deterministic engine", () => {
       ],
       boot.serviceCodes
     );
-    // 10*1.0 + 4*1.5 + 2*2.0 + 8*0.0 = 20.0
     assert.equal(weighted, 20);
 
-    // Elena Dec 2026 has 176h PO budget -> try releasing 180 weighted hours (should fail R6!)
     const ts = await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-1", "202612");
     const overLines = Array.from({ length: 18 }, (_, i) => ({
       workDate: `2026-12-${String(i + 1).padStart(2, "0")}`,
@@ -71,9 +69,8 @@ describe("@taktsheet/core deterministic engine", () => {
 
     const lucas = await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-2", "202611");
     const diffs = computeSnapshotDiff(lucas.submittedSnapshot, lucas.workingLines, boot.costObjects);
-    assert.equal(diffs.length, 2); // -4h STD and +4h SAT on 2026-11-14
+    assert.equal(diffs.length, 2);
 
-    // Stale version MUST trigger ConcurrencyConflictError (HTTP 409)
     await assert.rejects(
       () =>
         adapter.approveMonth({
@@ -110,13 +107,11 @@ describe("@taktsheet/core deterministic engine", () => {
   it("computes exact Net-Delta accounting export after unlocking and editing an already-exported month", async () => {
     const adapter = new DemoStorageAdapter({ persistToBrowser: false });
 
-    // Before changes: Jonas (128h) is approved & unexported; Elena (160h) was already exported in Batch 1
     const initialDelta = await adapter.previewAccountingExport(DEFAULT_TENANT_ID, "202611");
     assert.equal(initialDelta.length, 1);
     assert.equal(initialDelta[0].externalEmpId, "EXT-1006");
     assert.equal(initialDelta[0].hours, 128);
 
-    // Unlock Elena (already exported 120h co-1 + 40h co-2), edit +4h SAT on co-2, re-approve
     await adapter.adminUnlock({
       tenantId: DEFAULT_TENANT_ID,
       userId: "u-cons-1",
@@ -152,5 +147,43 @@ describe("@taktsheet/core deterministic engine", () => {
     assert.equal(elenaDelta[0].serviceCode, "SAT");
     assert.equal(elenaDelta[0].hours, 4);
     assert.equal(elenaDelta[0].weightedHours, 6);
+  });
+
+  it("supports Master Data CRUD, Branding updates, and rejects forged Ed25519 license keys", async () => {
+    const adapter = new DemoStorageAdapter({ persistToBrowser: false });
+
+    // Branding update
+    const updatedTenant = await adapter.updateTenant(
+      DEFAULT_TENANT_ID,
+      {
+        name: "Bohan Engineering NV",
+        holidayCountry: "NL",
+        defaultLocale: "NL",
+        branding: {
+          logoDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+          primaryColor: "#047857",
+          sidebarStyle: "LIGHT",
+          objectTerminology: "CLIENT_ENGAGEMENT"
+        }
+      },
+      "u-admin-1"
+    );
+    assert.equal(updatedTenant.name, "Bohan Engineering NV");
+    assert.equal(updatedTenant.branding.primaryColor, "#047857");
+
+    // Master Data: create custom service code
+    const sc = await adapter.upsertServiceCode(
+      { id: "", tenantId: DEFAULT_TENANT_ID, code: "URG", label: "Urgent Dispatch", poWeight: 2.5, sortOrder: 6, active: true },
+      "u-admin-1"
+    );
+    assert.equal(sc.code, "URG");
+    assert.equal(sc.poWeight, 2.5);
+
+    // Licensing: empty -> Community AGPLv3; tampered -> INVALID_SIGNATURE
+    const community = await verifyLicenseKey(null, 5);
+    assert.equal(community.state, "COMMUNITY_AGPL");
+
+    const forged = await verifyLicenseKey("TAKTSHEET-V1.eyJjdXN0b21lciI6IkZha2UifQ.ZmFrZXNpZw", 5);
+    assert.equal(forged.state, "INVALID_SIGNATURE");
   });
 });

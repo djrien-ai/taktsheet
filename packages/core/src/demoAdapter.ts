@@ -1,5 +1,6 @@
 import { computeAccountingNetDelta } from "./deltaExport.js";
 import { proposeWorkingDayCutoffs, shiftPeriodYm } from "./holidays.js";
+import { verifyLicenseKey } from "./licensing.js";
 import { calcBaseHours, calcPoRemaining, calcServiceTotals, calcWeightedHours, round2 } from "./math.js";
 import { createSeedDataset, DEFAULT_TENANT_ID, type SeedDataset } from "./seed.js";
 import type {
@@ -11,8 +12,11 @@ import type {
   AuditEvent,
   BootstrapPayload,
   CorrectionRequestCommand,
+  CostObject,
   ExportBatch,
   ExportBatchLine,
+  LicenseStatus,
+  OrgUnit,
   PeriodCutoff,
   PoBudget,
   PoBudgetImportRow,
@@ -20,18 +24,22 @@ import type {
   RejectCommand,
   ReleaseCommand,
   SaveDraftCommand,
+  ServiceCode,
   StorageAdapter,
   SystemParameters,
+  Tenant,
+  TenantUpdateCommand,
   TimesheetDetail,
   TimesheetHeader,
   TimesheetLayer,
   TimesheetLine,
   TimesheetLineInput,
-  UnapproveCommand
+  UnapproveCommand,
+  User
 } from "./types.js";
 import { hasBlockingErrors, validateTimesheet } from "./validator.js";
 
-const STORAGE_KEY = "taktsheet_demo_state_v1";
+const STORAGE_KEY = "taktsheet_demo_state_v2";
 
 export class ConcurrencyConflictError extends Error {
   readonly statusCode = 409;
@@ -77,7 +85,7 @@ export class DemoStorageAdapter implements StorageAdapter {
         const raw = globalThis.localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw) as SeedDataset;
-          if (parsed && parsed.tenant && Array.isArray(parsed.users)) {
+          if (parsed && parsed.tenant?.branding && Array.isArray(parsed.users)) {
             return parsed;
           }
         }
@@ -93,7 +101,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       try {
         globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
       } catch {
-        // Ignore quota errors in private browsing
+        // Ignore quota errors
       }
     }
   }
@@ -223,6 +231,7 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async bootstrap(_tenantId = DEFAULT_TENANT_ID): Promise<BootstrapPayload> {
+    const licenseStatus = await this.getLicenseStatus(_tenantId);
     return clone({
       tenant: this.state.tenant,
       users: this.state.users,
@@ -230,7 +239,8 @@ export class DemoStorageAdapter implements StorageAdapter {
       costObjects: this.state.costObjects,
       serviceCodes: this.state.serviceCodes,
       periodCutoffs: this.state.periodCutoffs,
-      systemParameters: this.state.systemParameters
+      systemParameters: this.state.systemParameters,
+      licenseStatus
     });
   }
 
@@ -249,21 +259,22 @@ export class DemoStorageAdapter implements StorageAdapter {
       if (existing) {
         out.push(this.buildDetail(existing));
       } else {
-        const virtualHeader: TimesheetHeader = {
-          id: `ts-${userId}-${ym}`,
-          tenantId,
-          userId,
-          periodYm: ym,
-          status: "DRAFT",
-          version: 1,
-          submittedAt: null,
-          approvedAt: null,
-          approvedBy: null,
-          lastComment: null,
-          editedByApprover: false,
-          updatedAt: ""
-        };
-        out.push(this.buildDetail(virtualHeader));
+        out.push(
+          this.buildDetail({
+            id: `ts-${userId}-${ym}`,
+            tenantId,
+            userId,
+            periodYm: ym,
+            status: "DRAFT",
+            version: 1,
+            submittedAt: null,
+            approvedAt: null,
+            approvedBy: null,
+            lastComment: null,
+            editedByApprover: false,
+            updatedAt: ""
+          })
+        );
       }
     }
     return out;
@@ -309,9 +320,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       params: this.state.systemParameters,
       country: this.state.tenant.holidayCountry
     });
-    if (hasBlockingErrors(issues)) {
-      throw new ValidationFailedError(issues);
-    }
+    if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
     this.replaceLayerLines(header.id, "DRAFT", cmd.lines);
     header.status = "DRAFT";
@@ -348,11 +357,8 @@ export class DemoStorageAdapter implements StorageAdapter {
       params: this.state.systemParameters,
       country: this.state.tenant.holidayCountry
     });
-    if (hasBlockingErrors(issues)) {
-      throw new ValidationFailedError(issues);
-    }
+    if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
-    // Atomic dual-snapshot creation!
     this.replaceLayerLines(header.id, "DRAFT", cmd.lines);
     this.replaceLayerLines(header.id, "SUBMITTED_SNAPSHOT", cmd.lines);
     this.replaceLayerLines(header.id, "WORKING_APPROVED", cmd.lines);
@@ -394,11 +400,8 @@ export class DemoStorageAdapter implements StorageAdapter {
       params: this.state.systemParameters,
       country: this.state.tenant.holidayCountry
     });
-    if (hasBlockingErrors(issues)) {
-      throw new ValidationFailedError(issues);
-    }
+    if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
-    // NEVER touch SUBMITTED_SNAPSHOT! Only update WORKING_APPROVED.
     this.replaceLayerLines(header.id, "WORKING_APPROVED", cmd.lines);
     header.editedByApprover = true;
     header.version += 1;
@@ -418,10 +421,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       cmd.approveAfterSave ? "EDITED_AND_APPROVED_BY_APPROVER" : "EDITED_BY_APPROVER",
       cmd.actorId,
       "Working copy updated while preserving immutable consultant snapshot.",
-      {
-        periodYm: cmd.periodYm,
-        weightedHours: calcWeightedHours(cmd.lines, this.state.serviceCodes)
-      }
+      { periodYm: cmd.periodYm, weightedHours: calcWeightedHours(cmd.lines, this.state.serviceCodes) }
     );
     this.persist();
     return this.buildDetail(header);
@@ -452,9 +452,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       country: this.state.tenant.holidayCountry,
       bypassPoCap
     });
-    if (hasBlockingErrors(issues)) {
-      throw new ValidationFailedError(issues);
-    }
+    if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
     header.status = "APPROVED";
     header.approvedAt = nowIso();
@@ -468,10 +466,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       bypassPoCap ? "FORCED_PO_BYPASS" : "APPROVED",
       cmd.actorId,
       cmd.reason ?? null,
-      {
-        periodYm: cmd.periodYm,
-        weightedHours: detail.weightedTotal
-      }
+      { periodYm: cmd.periodYm, weightedHours: detail.weightedTotal }
     );
     this.persist();
     return this.buildDetail(header);
@@ -496,11 +491,8 @@ export class DemoStorageAdapter implements StorageAdapter {
       country: this.state.tenant.holidayCountry,
       comment: cmd.comment
     });
-    if (hasBlockingErrors(issues)) {
-      throw new ValidationFailedError(issues);
-    }
+    if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
-    // Copy working lines back to DRAFT so consultant keeps their work to fix
     this.replaceLayerLines(header.id, "DRAFT", detail.activeLines);
     this.replaceLayerLines(header.id, "WORKING_APPROVED", []);
 
@@ -511,9 +503,7 @@ export class DemoStorageAdapter implements StorageAdapter {
     header.version += 1;
     header.updatedAt = nowIso();
 
-    this.recordAudit("TIMESHEET", header.id, "REJECTED", cmd.actorId, cmd.comment.trim(), {
-      periodYm: cmd.periodYm
-    });
+    this.recordAudit("TIMESHEET", header.id, "REJECTED", cmd.actorId, cmd.comment.trim(), { periodYm: cmd.periodYm });
     this.persist();
     return this.buildDetail(header);
   }
@@ -522,9 +512,7 @@ export class DemoStorageAdapter implements StorageAdapter {
     const header = this.findOrCreateHeader(cmd.tenantId, cmd.userId, cmd.periodYm);
     this.assertVersion(header, cmd.expectedVersion);
 
-    if (header.status !== "APPROVED") {
-      throw new Error(`Only APPROVED timesheets can be unapproved (current: ${header.status}).`);
-    }
+    if (header.status !== "APPROVED") throw new Error("Only APPROVED timesheets can be unapproved.");
 
     const detail = this.buildDetail(header);
     const issues = validateTimesheet({
@@ -540,9 +528,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       params: this.state.systemParameters,
       country: this.state.tenant.holidayCountry
     });
-    if (hasBlockingErrors(issues)) {
-      throw new ValidationFailedError(issues);
-    }
+    if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
     header.status = "RELEASED";
     header.approvedAt = null;
@@ -560,13 +546,7 @@ export class DemoStorageAdapter implements StorageAdapter {
   async requestCorrection(cmd: CorrectionRequestCommand): Promise<TimesheetDetail> {
     const header = this.findOrCreateHeader(cmd.tenantId, cmd.userId, cmd.periodYm);
     this.assertVersion(header, cmd.expectedVersion);
-
-    if (!cmd.comment.trim()) {
-      throw new Error("Please describe what needs to be corrected.");
-    }
-    if (header.status !== "RELEASED" && header.status !== "APPROVED") {
-      throw new Error("Correction requests apply to Released or Approved timesheets.");
-    }
+    if (!cmd.comment.trim()) throw new Error("Please describe what needs to be corrected.");
 
     header.status = "CORRECTION_REQ";
     header.lastComment = cmd.comment.trim();
@@ -585,7 +565,7 @@ export class DemoStorageAdapter implements StorageAdapter {
     const rows: ApprovalWorklistRow[] = [];
 
     for (const user of this.state.users) {
-      if (!user.roles.includes("CONSULTANT") || user.roles.includes("ADMIN")) continue;
+      if (!user.active) continue;
       if (filter.orgUnitId && filter.orgUnitId !== "ALL" && user.orgUnitId !== filter.orgUnitId) continue;
 
       const header = this.state.headers.find(
@@ -597,16 +577,13 @@ export class DemoStorageAdapter implements StorageAdapter {
       if (filter.status === "APPROVED" && header.status !== "APPROVED") continue;
 
       const detail = this.buildDetail(header);
-      const org = orgMap.get(user.orgUnitId);
-      const serviceTotals = calcServiceTotals(detail.activeLines, this.state.serviceCodes);
-
       const row: ApprovalWorklistRow = {
         headerId: header.id,
         userId: user.id,
         employeeName: user.fullName,
         externalEmpId: user.externalEmpId,
         orgUnitId: user.orgUnitId,
-        orgUnitName: org?.name ?? "-",
+        orgUnitName: orgMap.get(user.orgUnitId)?.name ?? "-",
         periodYm: header.periodYm,
         status: header.status,
         version: header.version,
@@ -614,7 +591,7 @@ export class DemoStorageAdapter implements StorageAdapter {
         weightedHours: detail.weightedTotal,
         poAllocated: detail.poBudget?.allocatedHours ?? null,
         poRemaining: detail.poRemaining,
-        serviceTotals,
+        serviceTotals: calcServiceTotals(detail.activeLines, this.state.serviceCodes),
         submittedAt: header.submittedAt,
         lastComment: header.lastComment,
         editedByApprover: header.editedByApprover
@@ -636,7 +613,6 @@ export class DemoStorageAdapter implements StorageAdapter {
       DRAFT: 3,
       REOPENED: 4
     };
-
     return rows.sort((a, b) => priority[a.status] - priority[b.status] || a.employeeName.localeCompare(b.employeeName));
   }
 
@@ -652,22 +628,14 @@ export class DemoStorageAdapter implements StorageAdapter {
     const idx = this.state.periodCutoffs.findIndex(
       (c) => c.tenantId === cutoff.tenantId && c.periodYm === cutoff.periodYm
     );
-    if (idx >= 0) {
-      this.state.periodCutoffs[idx] = clone(cutoff);
-    } else {
-      this.state.periodCutoffs.push(clone(cutoff));
-    }
+    if (idx >= 0) this.state.periodCutoffs[idx] = clone(cutoff);
+    else this.state.periodCutoffs.push(clone(cutoff));
     this.recordAudit("PERIOD_CUTOFF", cutoff.periodYm, "CUTOFF_SAVED", actorId, null, cutoff);
     this.persist();
     return clone(cutoff);
   }
 
-  async initializeYearCutoffs(
-    tenantId: string,
-    year: number,
-    overwrite: boolean,
-    actorId: string
-  ): Promise<PeriodCutoff[]> {
+  async initializeYearCutoffs(tenantId: string, year: number, overwrite: boolean, actorId: string): Promise<PeriodCutoff[]> {
     for (let m = 1; m <= 12; m++) {
       const ym = `${year}${String(m).padStart(2, "0")}`;
       const existing = this.state.periodCutoffs.find((c) => c.tenantId === tenantId && c.periodYm === ym);
@@ -681,16 +649,10 @@ export class DemoStorageAdapter implements StorageAdapter {
         approverCutoff: proposed.approverCutoff,
         isOpen: true
       };
-      if (existing) {
-        Object.assign(existing, next);
-      } else {
-        this.state.periodCutoffs.push(next);
-      }
+      if (existing) Object.assign(existing, next);
+      else this.state.periodCutoffs.push(next);
     }
-    this.recordAudit("PERIOD_CUTOFF", String(year), "YEAR_INITIALIZED", actorId, `Initialized 12 months for ${year}`, {
-      year,
-      overwrite
-    });
+    this.recordAudit("PERIOD_CUTOFF", String(year), "YEAR_INITIALIZED", actorId, `Initialized 12 months for ${year}`, { year, overwrite });
     this.persist();
     return this.listPeriodCutoffs(tenantId, year);
   }
@@ -708,8 +670,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       );
       const consumedWeighted = header ? this.buildDetail(header).weightedTotal : 0;
       const remainingHours = round2(budget.allocatedHours - consumedWeighted);
-      const utilizationPct =
-        budget.allocatedHours > 0 ? round2((consumedWeighted / budget.allocatedHours) * 100) : 0;
+      const utilizationPct = budget.allocatedHours > 0 ? round2((consumedWeighted / budget.allocatedHours) * 100) : 0;
 
       rows.push({
         userId: user.id,
@@ -725,7 +686,6 @@ export class DemoStorageAdapter implements StorageAdapter {
         utilizationPct
       });
     }
-
     return rows.sort((a, b) => a.remainingHours - b.remainingHours);
   }
 
@@ -747,16 +707,13 @@ export class DemoStorageAdapter implements StorageAdapter {
       userId,
       periodYm,
       poNumber: poNumber || `PO-${periodYm}-${userId}`,
-      poItem: poItem || "00010",
+      poItem: poItem || "L1",
       allocatedHours: round2(allocatedHours),
       updatedBy: actorId,
       updatedAt: nowIso()
     };
-    if (existing) {
-      Object.assign(existing, record);
-    } else {
-      this.state.poBudgets.push(record);
-    }
+    if (existing) Object.assign(existing, record);
+    else this.state.poBudgets.push(record);
     this.recordAudit("PO_BUDGET", record.id, "PO_BUDGET_UPSERTED", actorId, null, record);
     this.persist();
     return clone(record);
@@ -796,7 +753,7 @@ export class DemoStorageAdapter implements StorageAdapter {
           userId: user.id,
           periodYm,
           poNumber: r.poNumber || `PO-${periodYm}-${user.externalEmpId}`,
-          poItem: r.poItem || "00010",
+          poItem: r.poItem || "L1",
           allocatedHours: round2(r.allocatedHours),
           updatedBy: actorId,
           updatedAt: nowIso()
@@ -805,14 +762,11 @@ export class DemoStorageAdapter implements StorageAdapter {
       }
     }
 
-    this.recordAudit(
-      "PO_BUDGET",
-      periodYm,
-      "BULK_PO_IMPORT",
-      actorId,
-      `Bulk PO import for ${periodYm}: ${inserted} new, ${updated} updated, ${skipped} skipped.`,
-      { inserted, updated, skipped }
-    );
+    this.recordAudit("PO_BUDGET", periodYm, "BULK_PO_IMPORT", actorId, `Bulk PO import: ${inserted} new, ${updated} updated.`, {
+      inserted,
+      updated,
+      skipped
+    });
     this.persist();
     return { inserted, updated, skipped };
   }
@@ -831,7 +785,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       this.recordAudit("TIMESHEET", header.id, "ADMIN_UNAPPROVE", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
     } else if (cmd.action === "UNRELEASE") {
       if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
-        throw new Error("Timesheet must be Released or Correction Requested to unrelease.");
+        throw new Error("Timesheet must be Released or Correction Requested.");
       }
       this.replaceLayerLines(header.id, "DRAFT", detail.activeLines);
       this.replaceLayerLines(header.id, "WORKING_APPROVED", []);
@@ -846,18 +800,12 @@ export class DemoStorageAdapter implements StorageAdapter {
       if (!this.state.systemParameters.allowAdminSuperApprove) {
         throw new Error("Admin Force Approve is disabled in System Parameters.");
       }
-      if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
-        throw new Error("Timesheet must be Released before Force Approve.");
-      }
       header.status = "APPROVED";
       header.approvedAt = nowIso();
       header.approvedBy = cmd.actorId;
       header.version += 1;
       header.updatedAt = nowIso();
-      this.recordAudit("TIMESHEET", header.id, "FORCED_PO_BYPASS", cmd.actorId, cmd.reason, {
-        periodYm: cmd.periodYm,
-        weightedHours: detail.weightedTotal
-      });
+      this.recordAudit("TIMESHEET", header.id, "FORCED_PO_BYPASS", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
     } else if (cmd.action === "REPLAY_SNAPSHOT") {
       const snap = this.getLayerLines(header.id, "SUBMITTED_SNAPSHOT");
       if (snap.length === 0) throw new Error("No submitted snapshot exists to replay.");
@@ -865,10 +813,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       header.editedByApprover = false;
       header.version += 1;
       header.updatedAt = nowIso();
-      this.recordAudit("TIMESHEET", header.id, "ADMIN_REPLAY_SNAPSHOT", cmd.actorId, cmd.reason, {
-        periodYm: cmd.periodYm,
-        restoredLines: snap.length
-      });
+      this.recordAudit("TIMESHEET", header.id, "ADMIN_REPLAY_SNAPSHOT", cmd.actorId, cmd.reason, { restoredLines: snap.length });
     }
 
     this.persist();
@@ -905,14 +850,10 @@ export class DemoStorageAdapter implements StorageAdapter {
       lines
     };
     this.state.exportBatches.unshift(batch);
-    this.recordAudit(
-      "EXPORT_BATCH",
-      batch.id,
-      "ACCOUNTING_EXPORT_COMMITTED",
-      actorId,
-      `Exported ${batch.lineCount} net-delta lines (${batch.totalHoursDelta.toFixed(2)} h).`,
-      { batchId: batch.id, totalHoursDelta: batch.totalHoursDelta }
-    );
+    this.recordAudit("EXPORT_BATCH", batch.id, "ACCOUNTING_EXPORT_COMMITTED", actorId, `Exported ${batch.lineCount} net-delta lines.`, {
+      batchId: batch.id,
+      totalHoursDelta: batch.totalHoursDelta
+    });
     this.persist();
     return clone(batch);
   }
@@ -928,11 +869,7 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async saveSystemParameters(_tenantId: string, params: SystemParameters, actorId: string): Promise<SystemParameters> {
-    this.state.systemParameters = clone({
-      ...params,
-      updatedBy: actorId,
-      updatedAt: nowIso()
-    });
+    this.state.systemParameters = clone({ ...params, updatedBy: actorId, updatedAt: nowIso() });
     this.recordAudit("SYSTEM_PARAM", "TENANT_PARAMS", "PARAMETERS_UPDATED", actorId, null, this.state.systemParameters);
     this.persist();
     return clone(this.state.systemParameters);
@@ -940,5 +877,111 @@ export class DemoStorageAdapter implements StorageAdapter {
 
   async listAuditEvents(tenantId: string, limit = 100): Promise<AuditEvent[]> {
     return clone(this.state.auditEvents.filter((a) => a.tenantId === tenantId).slice(0, limit));
+  }
+
+  // --- v0.2.0 Master Data, Branding & Licensing ---
+
+  async updateTenant(_tenantId: string, update: TenantUpdateCommand, actorId: string): Promise<Tenant> {
+    this.state.tenant = clone({
+      ...this.state.tenant,
+      name: update.name.trim() || this.state.tenant.name,
+      holidayCountry: update.holidayCountry,
+      defaultLocale: update.defaultLocale,
+      branding: update.branding
+    });
+    this.recordAudit("BRANDING", this.state.tenant.id, "TENANT_BRANDING_UPDATED", actorId, `Updated branding (${update.branding.primaryColor}, ${update.branding.sidebarStyle})`, {
+      name: this.state.tenant.name,
+      primaryColor: update.branding.primaryColor
+    });
+    this.persist();
+    return clone(this.state.tenant);
+  }
+
+  async upsertOrgUnit(orgUnit: OrgUnit, actorId: string): Promise<OrgUnit> {
+    const id = orgUnit.id || `org-${Date.now()}`;
+    const record: OrgUnit = { ...orgUnit, id, tenantId: this.state.tenant.id };
+    const idx = this.state.orgUnits.findIndex((o) => o.id === id);
+    if (idx >= 0) this.state.orgUnits[idx] = record;
+    else this.state.orgUnits.push(record);
+    this.recordAudit("MASTER_DATA", id, idx >= 0 ? "ORG_UNIT_UPDATED" : "ORG_UNIT_CREATED", actorId, record.name, record);
+    this.persist();
+    return clone(record);
+  }
+
+  async deleteOrgUnit(_tenantId: string, orgUnitId: string, actorId: string): Promise<void> {
+    this.state.orgUnits = this.state.orgUnits.filter((o) => o.id !== orgUnitId);
+    this.recordAudit("MASTER_DATA", orgUnitId, "ORG_UNIT_DELETED", actorId, null, { orgUnitId });
+    this.persist();
+  }
+
+  async upsertUser(user: User, actorId: string): Promise<User> {
+    const id = user.id || `u-${Date.now()}`;
+    const record: User = { ...user, id, tenantId: this.state.tenant.id };
+    const idx = this.state.users.findIndex((u) => u.id === id);
+    if (idx >= 0) this.state.users[idx] = record;
+    else this.state.users.push(record);
+    this.recordAudit("MASTER_DATA", id, idx >= 0 ? "USER_UPDATED" : "USER_CREATED", actorId, record.fullName, {
+      externalEmpId: record.externalEmpId,
+      roles: record.roles
+    });
+    this.persist();
+    return clone(record);
+  }
+
+  async upsertCostObject(costObject: CostObject, actorId: string): Promise<CostObject> {
+    const id = costObject.id || `co-${Date.now()}`;
+    const record: CostObject = { ...costObject, id, tenantId: this.state.tenant.id };
+    const idx = this.state.costObjects.findIndex((c) => c.id === id);
+    if (idx >= 0) this.state.costObjects[idx] = record;
+    else this.state.costObjects.push(record);
+    this.recordAudit("MASTER_DATA", id, idx >= 0 ? "COST_OBJECT_UPDATED" : "COST_OBJECT_CREATED", actorId, `${record.code} ${record.label}`, record);
+    this.persist();
+    return clone(record);
+  }
+
+  async upsertServiceCode(serviceCode: ServiceCode, actorId: string): Promise<ServiceCode> {
+    const id = serviceCode.id || `sc-${serviceCode.code.toLowerCase()}-${Date.now()}`;
+    const record: ServiceCode = {
+      ...serviceCode,
+      id,
+      tenantId: this.state.tenant.id,
+      code: serviceCode.code.toUpperCase().trim(),
+      poWeight: round2(serviceCode.poWeight)
+    };
+    const idx = this.state.serviceCodes.findIndex((s) => s.id === id || s.code === record.code);
+    if (idx >= 0) this.state.serviceCodes[idx] = record;
+    else this.state.serviceCodes.push(record);
+    this.state.serviceCodes.sort((a, b) => a.sortOrder - b.sortOrder);
+    this.recordAudit("MASTER_DATA", record.code, idx >= 0 ? "SERVICE_CODE_UPDATED" : "SERVICE_CODE_CREATED", actorId, `${record.code} (${record.poWeight}x)`, record);
+    this.persist();
+    return clone(record);
+  }
+
+  async getLicenseStatus(_tenantId: string): Promise<LicenseStatus> {
+    const activeSeats = this.state.users.filter((u) => u.active).length;
+    return verifyLicenseKey(this.state.licenseKey, activeSeats);
+  }
+
+  async activateLicenseKey(tenantId: string, licenseKey: string, actorId: string): Promise<LicenseStatus> {
+    const trimmed = licenseKey.trim();
+    const activeSeats = this.state.users.filter((u) => u.active).length;
+    if (!trimmed) {
+      this.state.licenseKey = null;
+      this.recordAudit("LICENSE", tenantId, "LICENSE_CLEARED", actorId, "Reverted to Community AGPLv3", {});
+      this.persist();
+      return verifyLicenseKey(null, activeSeats);
+    }
+    const status = await verifyLicenseKey(trimmed, activeSeats);
+    if (status.state === "INVALID_SIGNATURE") {
+      throw new Error(status.message);
+    }
+    this.state.licenseKey = trimmed;
+    this.recordAudit("LICENSE", status.payload?.licenseId ?? tenantId, "LICENSE_ACTIVATED", actorId, status.message, {
+      tier: status.payload?.tier,
+      customer: status.payload?.customer,
+      expiresAt: status.payload?.expiresAt
+    });
+    this.persist();
+    return status;
   }
 }

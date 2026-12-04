@@ -6,7 +6,9 @@ import {
   calcWeightedHours,
   computeAccountingNetDelta,
   ConcurrencyConflictError,
+  createDefaultSystemParameters,
   createSeedDataset,
+  createStarterServiceCodes,
   DEFAULT_TENANT_ID,
   hasBlockingErrors,
   proposeWorkingDayCutoffs,
@@ -14,6 +16,7 @@ import {
   shiftPeriodYm,
   validateTimesheet,
   ValidationFailedError,
+  verifyLicenseKey,
   type AdminUnlockCommand,
   type ApprovalWorklistFilter,
   type ApprovalWorklistRow,
@@ -25,6 +28,8 @@ import {
   type CostObject,
   type ExportBatch,
   type ExportBatchLine,
+  type InitialSetupCommand,
+  type LicenseStatus,
   type OrgUnit,
   type PeriodCutoff,
   type PoBudget,
@@ -37,6 +42,8 @@ import {
   type StorageAdapter,
   type SystemParameters,
   type Tenant,
+  type TenantBranding,
+  type TenantUpdateCommand,
   type TimesheetDetail,
   type TimesheetHeader,
   type TimesheetLayer,
@@ -45,6 +52,7 @@ import {
   type UnapproveCommand,
   type User
 } from "@taktsheet/core";
+import { hashPassword, verifyPassword } from "./auth.js";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -54,21 +62,35 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/**
- * Production-grade ACID SQLite StorageAdapter using Node's native node:sqlite.
- * Implements optimistic concurrency (version check -> HTTP 409), Dual-Snapshot layers,
- * immutable audit_events, and Accounting Net-Delta export batches.
- */
+const DEFAULT_BRANDING: TenantBranding = {
+  logoDataUrl: null,
+  primaryColor: "#025DA4",
+  sidebarStyle: "DARK",
+  objectTerminology: "PROJECT_TASK"
+};
+
+export interface SqliteAdapterOptions {
+  mode?: "demo" | "production";
+  envLicenseKey?: string;
+}
+
 export class SqliteStorageAdapter implements StorageAdapter {
   readonly adapterName: string;
+  readonly mode: "demo" | "production";
+  private envLicenseKey?: string;
   private db: DatabaseSync;
 
-  constructor(private readonly dbPath = ":memory:") {
-    this.adapterName = `SqliteStorageAdapter (${dbPath})`;
+  constructor(private readonly dbPath = ":memory:", options?: SqliteAdapterOptions) {
+    this.mode = options?.mode ?? "demo";
+    this.envLicenseKey = options?.envLicenseKey;
+    this.adapterName = `SqliteStorageAdapter (${this.mode}, ${dbPath})`;
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.initSchema();
-    this.seedIfEmpty();
+    this.migrateSchema();
+    if (this.mode === "demo") {
+      this.seedDemoIfEmpty();
+    }
   }
 
   close(): void {
@@ -85,7 +107,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       try {
         this.db.exec("ROLLBACK");
       } catch {
-        // Ignore rollback failure if already rolled back
+        // Ignore rollback failure
       }
       throw err;
     }
@@ -97,7 +119,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         default_locale TEXT NOT NULL,
-        holiday_country TEXT NOT NULL
+        holiday_country TEXT NOT NULL,
+        branding_json TEXT,
+        license_key TEXT
       );
 
       CREATE TABLE IF NOT EXISTS org_units (
@@ -116,7 +140,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
         full_name TEXT NOT NULL,
         roles_json TEXT NOT NULL,
         org_unit_id TEXT NOT NULL,
-        active INTEGER NOT NULL DEFAULT 1
+        active INTEGER NOT NULL DEFAULT 1,
+        password_hash TEXT
       );
 
       CREATE TABLE IF NOT EXISTS cost_objects (
@@ -226,15 +251,163 @@ export class SqliteStorageAdapter implements StorageAdapter {
     `);
   }
 
-  private seedIfEmpty(): void {
-    const row = this.db.prepare("SELECT COUNT(*) as cnt FROM tenants").get() as { cnt: number };
-    if (row.cnt > 0) return;
+  /** Safe forward migration for existing v0.1.0 SQLite databases */
+  private migrateSchema(): void {
+    const tenantCols = (this.db.prepare("PRAGMA table_info(tenants)").all() as { name: string }[]).map((c) => c.name);
+    if (!tenantCols.includes("branding_json")) {
+      this.db.exec("ALTER TABLE tenants ADD COLUMN branding_json TEXT");
+    }
+    if (!tenantCols.includes("license_key")) {
+      this.db.exec("ALTER TABLE tenants ADD COLUMN license_key TEXT");
+    }
+    const userCols = (this.db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name);
+    if (!userCols.includes("password_hash")) {
+      this.db.exec("ALTER TABLE users ADD COLUMN password_hash TEXT");
+    }
+  }
 
-    const seed = createSeedDataset();
+  isInitialized(): boolean {
+    const row = this.db.prepare("SELECT COUNT(*) as cnt FROM tenants").get() as { cnt: number };
+    return row.cnt > 0;
+  }
+
+  completeInitialSetup(cmd: InitialSetupCommand): User {
+    if (this.isInitialized()) {
+      throw new Error("TaktSheet is already initialized.");
+    }
+    if (!cmd.companyName.trim() || !cmd.adminEmail.trim() || cmd.adminPassword.length < 8) {
+      throw new Error("Company name, valid admin email, and a password of at least 8 characters are required.");
+    }
+
+    const tenantId = DEFAULT_TENANT_ID;
+    const adminId = "u-admin-1";
+    const orgId = "org-main";
+    const branding: TenantBranding = {
+      logoDataUrl: cmd.logoDataUrl ?? null,
+      primaryColor: cmd.primaryColor || "#025DA4",
+      sidebarStyle: "DARK",
+      objectTerminology: cmd.objectTerminology || "PROJECT_TASK"
+    };
+
+    const adminUser: User = {
+      id: adminId,
+      tenantId,
+      externalEmpId: "ADM-001",
+      email: cmd.adminEmail.trim().toLowerCase(),
+      fullName: cmd.adminFullName.trim() || "FinOps Administrator",
+      roles: ["CONSULTANT", "APPROVER", "ADMIN"],
+      orgUnitId: orgId,
+      active: true
+    };
+
     this.runInTx(() => {
       this.db
-        .prepare("INSERT INTO tenants (id, name, default_locale, holiday_country) VALUES (?, ?, ?, ?)")
-        .run(seed.tenant.id, seed.tenant.name, seed.tenant.defaultLocale, seed.tenant.holidayCountry);
+        .prepare("INSERT INTO tenants (id, name, default_locale, holiday_country, branding_json, license_key) VALUES (?, ?, ?, ?, ?, NULL)")
+        .run(tenantId, cmd.companyName.trim(), "EN", cmd.holidayCountry, JSON.stringify(branding));
+
+      this.db
+        .prepare("INSERT INTO org_units (id, tenant_id, code, name, manager_user_id) VALUES (?, ?, ?, ?, ?)")
+        .run(orgId, tenantId, "MAIN", "General Operations", adminId);
+
+      this.db
+        .prepare(
+          "INSERT INTO users (id, tenant_id, external_emp_id, email, full_name, roles_json, org_unit_id, active, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)"
+        )
+        .run(
+          adminUser.id,
+          tenantId,
+          adminUser.externalEmpId,
+          adminUser.email,
+          adminUser.fullName,
+          JSON.stringify(adminUser.roles),
+          orgId,
+          hashPassword(cmd.adminPassword)
+        );
+
+      const serviceCodes = cmd.includeStarterServiceCodes
+        ? createStarterServiceCodes(tenantId)
+        : [{ id: "sc-std", tenantId, code: "STD", label: "Standard Hours", poWeight: 1.0, sortOrder: 1, active: true }];
+
+      const insSc = this.db.prepare(
+        "INSERT INTO service_codes (id, tenant_id, code, label, po_weight, sort_order, active) VALUES (?, ?, ?, ?, ?, ?, 1)"
+      );
+      for (const s of serviceCodes) insSc.run(s.id, s.tenantId, s.code, s.label, s.poWeight, s.sortOrder);
+
+      // Initialize current year working-day cutoffs automatically
+      const curYear = new Date().getUTCFullYear();
+      const insCut = this.db.prepare(
+        "INSERT INTO period_cutoffs (id, tenant_id, period_ym, consultant_cutoff, approver_cutoff, is_open) VALUES (?, ?, ?, ?, ?, 1)"
+      );
+      for (let m = 1; m <= 12; m++) {
+        const ym = `${curYear}${String(m).padStart(2, "0")}`;
+        const p = proposeWorkingDayCutoffs(ym, cmd.holidayCountry);
+        insCut.run(`cut-${ym}`, tenantId, ym, p.consultantCutoff, p.approverCutoff);
+      }
+
+      this.db
+        .prepare("INSERT INTO system_parameters (tenant_id, payload_json) VALUES (?, ?)")
+        .run(tenantId, JSON.stringify(createDefaultSystemParameters(adminId)));
+
+      this.recordAudit(tenantId, "MASTER_DATA", tenantId, "INITIAL_SETUP_COMPLETED", adminId, "Workspace initialized via Setup Wizard", {
+        companyName: cmd.companyName,
+        holidayCountry: cmd.holidayCountry
+      });
+    });
+
+    return adminUser;
+  }
+
+  verifyCredentials(email: string, password: string): User | null {
+    const row = this.db
+      .prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?) AND active = 1")
+      .get(email.trim()) as Record<string, unknown> | undefined;
+    if (!row || !row.password_hash) return null;
+    if (!verifyPassword(password, String(row.password_hash))) return null;
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      externalEmpId: String(row.external_emp_id),
+      email: String(row.email),
+      fullName: String(row.full_name),
+      roles: JSON.parse(String(row.roles_json)),
+      orgUnitId: String(row.org_unit_id),
+      active: Boolean(row.active)
+    };
+  }
+
+  getUserById(userId: string): User | null {
+    const row = this.db.prepare("SELECT * FROM users WHERE id = ? AND active = 1").get(userId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      externalEmpId: String(row.external_emp_id),
+      email: String(row.email),
+      fullName: String(row.full_name),
+      roles: JSON.parse(String(row.roles_json)),
+      orgUnitId: String(row.org_unit_id),
+      active: Boolean(row.active)
+    };
+  }
+
+  private seedDemoIfEmpty(): void {
+    if (this.isInitialized()) return;
+
+    const seed = createSeedDataset();
+    const demoPassHash = hashPassword("demo1234");
+
+    this.runInTx(() => {
+      this.db
+        .prepare("INSERT INTO tenants (id, name, default_locale, holiday_country, branding_json, license_key) VALUES (?, ?, ?, ?, ?, NULL)")
+        .run(
+          seed.tenant.id,
+          seed.tenant.name,
+          seed.tenant.defaultLocale,
+          seed.tenant.holidayCountry,
+          JSON.stringify(seed.tenant.branding)
+        );
 
       const insOrg = this.db.prepare(
         "INSERT INTO org_units (id, tenant_id, code, name, manager_user_id) VALUES (?, ?, ?, ?, ?)"
@@ -242,10 +415,20 @@ export class SqliteStorageAdapter implements StorageAdapter {
       for (const o of seed.orgUnits) insOrg.run(o.id, o.tenantId, o.code, o.name, o.managerUserId);
 
       const insUser = this.db.prepare(
-        "INSERT INTO users (id, tenant_id, external_emp_id, email, full_name, roles_json, org_unit_id, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO users (id, tenant_id, external_emp_id, email, full_name, roles_json, org_unit_id, active, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
       );
       for (const u of seed.users) {
-        insUser.run(u.id, u.tenantId, u.externalEmpId, u.email, u.fullName, JSON.stringify(u.roles), u.orgUnitId, u.active ? 1 : 0);
+        insUser.run(
+          u.id,
+          u.tenantId,
+          u.externalEmpId,
+          u.email,
+          u.fullName,
+          JSON.stringify(u.roles),
+          u.orgUnitId,
+          u.active ? 1 : 0,
+          demoPassHash
+        );
       }
 
       const insCo = this.db.prepare(
@@ -334,17 +517,21 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   private getTenant(tenantId: string): Tenant {
-    const r = this.db.prepare("SELECT * FROM tenants WHERE id = ?").get(tenantId) as Record<string, string>;
+    const r = this.db.prepare("SELECT * FROM tenants WHERE id = ?").get(tenantId) as Record<string, unknown>;
+    const branding: TenantBranding = r.branding_json
+      ? { ...DEFAULT_BRANDING, ...(JSON.parse(String(r.branding_json)) as Partial<TenantBranding>) }
+      : { ...DEFAULT_BRANDING };
     return {
-      id: r.id,
-      name: r.name,
-      defaultLocale: r.default_locale as Tenant["defaultLocale"],
-      holidayCountry: r.holiday_country as Tenant["holidayCountry"]
+      id: String(r.id),
+      name: String(r.name),
+      defaultLocale: String(r.default_locale) as Tenant["defaultLocale"],
+      holidayCountry: String(r.holiday_country) as Tenant["holidayCountry"],
+      branding
     };
   }
 
   private getUsers(tenantId: string): User[] {
-    const rows = this.db.prepare("SELECT * FROM users WHERE tenant_id = ?").all(tenantId) as Record<string, unknown>[];
+    const rows = this.db.prepare("SELECT * FROM users WHERE tenant_id = ? ORDER BY full_name ASC").all(tenantId) as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
       tenantId: String(r.tenant_id),
@@ -358,7 +545,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   private getOrgUnits(tenantId: string): OrgUnit[] {
-    const rows = this.db.prepare("SELECT * FROM org_units WHERE tenant_id = ?").all(tenantId) as Record<string, string>[];
+    const rows = this.db.prepare("SELECT * FROM org_units WHERE tenant_id = ? ORDER BY name ASC").all(tenantId) as Record<string, string>[];
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,
@@ -369,7 +556,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   private getCostObjects(tenantId: string): CostObject[] {
-    const rows = this.db.prepare("SELECT * FROM cost_objects WHERE tenant_id = ?").all(tenantId) as Record<string, string>[];
+    const rows = this.db.prepare("SELECT * FROM cost_objects WHERE tenant_id = ? ORDER BY code ASC, sub_code ASC").all(tenantId) as Record<string, string>[];
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,
@@ -593,46 +780,18 @@ export class SqliteStorageAdapter implements StorageAdapter {
   ): TimesheetHeader {
     const params = this.getSystemParamsSync(header.tenantId);
     const checkVersion = params.ruleModes.R8 !== "OFF";
-    const next: TimesheetHeader = {
-      ...header,
-      ...fields,
-      version: header.version + 1,
-      updatedAt: nowIso()
-    };
+    const next: TimesheetHeader = { ...header, ...fields, version: header.version + 1, updatedAt: nowIso() };
 
     const sql = checkVersion
       ? "UPDATE timesheet_headers SET status = ?, version = ?, submitted_at = ?, approved_at = ?, approved_by = ?, last_comment = ?, edited_by_approver = ?, updated_at = ? WHERE id = ? AND version = ?"
       : "UPDATE timesheet_headers SET status = ?, version = ?, submitted_at = ?, approved_at = ?, approved_by = ?, last_comment = ?, edited_by_approver = ?, updated_at = ? WHERE id = ?";
 
     const args = checkVersion
-      ? [
-          next.status,
-          next.version,
-          next.submittedAt,
-          next.approvedAt,
-          next.approvedBy,
-          next.lastComment,
-          next.editedByApprover ? 1 : 0,
-          next.updatedAt,
-          header.id,
-          expectedVersion
-        ]
-      : [
-          next.status,
-          next.version,
-          next.submittedAt,
-          next.approvedAt,
-          next.approvedBy,
-          next.lastComment,
-          next.editedByApprover ? 1 : 0,
-          next.updatedAt,
-          header.id
-        ];
+      ? [next.status, next.version, next.submittedAt, next.approvedAt, next.approvedBy, next.lastComment, next.editedByApprover ? 1 : 0, next.updatedAt, header.id, expectedVersion]
+      : [next.status, next.version, next.submittedAt, next.approvedAt, next.approvedBy, next.lastComment, next.editedByApprover ? 1 : 0, next.updatedAt, header.id];
 
     const res = this.db.prepare(sql).run(...args);
-    if (res.changes === 0) {
-      throw new ConcurrencyConflictError();
-    }
+    if (res.changes === 0) throw new ConcurrencyConflictError();
     return next;
   }
 
@@ -644,13 +803,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
       costObjects: this.getCostObjects(tenantId),
       serviceCodes: this.getServiceCodes(tenantId),
       periodCutoffs: await this.listPeriodCutoffs(tenantId),
-      systemParameters: this.getSystemParamsSync(tenantId)
+      systemParameters: this.getSystemParamsSync(tenantId),
+      licenseStatus: await this.getLicenseStatus(tenantId)
     };
   }
 
   async getTimesheet(tenantId: string, userId: string, periodYm: string): Promise<TimesheetDetail> {
-    const header = this.findOrCreateHeaderSync(tenantId, userId, periodYm);
-    return this.buildDetailSync(header);
+    return this.buildDetailSync(this.findOrCreateHeaderSync(tenantId, userId, periodYm));
   }
 
   async listUserMonths(tenantId: string, userId: string, year: number): Promise<TimesheetDetail[]> {
@@ -660,9 +819,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
       const existing = this.db
         .prepare("SELECT * FROM timesheet_headers WHERE tenant_id = ? AND user_id = ? AND period_ym = ?")
         .get(tenantId, userId, ym) as Record<string, unknown> | undefined;
-      if (existing) {
-        out.push(this.buildDetailSync(this.mapHeader(existing)));
-      } else {
+      if (existing) out.push(this.buildDetailSync(this.mapHeader(existing)));
+      else {
         out.push(
           this.buildDetailSync({
             id: `ts-${userId}-${ym}`,
@@ -685,18 +843,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async copyPreviousMonthLines(tenantId: string, userId: string, periodYm: string): Promise<TimesheetLineInput[]> {
-    const prevYm = shiftPeriodYm(periodYm, -1);
-    const prev = await this.getTimesheet(tenantId, userId, prevYm);
+    const prev = await this.getTimesheet(tenantId, userId, shiftPeriodYm(periodYm, -1));
     const unique = new Map<string, TimesheetLineInput>();
     for (const l of prev.activeLines) {
       const k = `${l.costObjectId}|${l.serviceCode}`;
       if (!unique.has(k)) {
-        unique.set(k, {
-          workDate: `${periodYm.slice(0, 4)}-${periodYm.slice(4, 6)}-01`,
-          costObjectId: l.costObjectId,
-          serviceCode: l.serviceCode,
-          hours: 0
-        });
+        unique.set(k, { workDate: `${periodYm.slice(0, 4)}-${periodYm.slice(4, 6)}-01`, costObjectId: l.costObjectId, serviceCode: l.serviceCode, hours: 0 });
       }
     }
     return [...unique.values()];
@@ -705,9 +857,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async saveDraft(cmd: SaveDraftCommand): Promise<TimesheetDetail> {
     return this.runInTx(() => {
       const header = this.findOrCreateHeaderSync(cmd.tenantId, cmd.userId, cmd.periodYm);
-      if (header.status !== "DRAFT" && header.status !== "REOPENED") {
-        throw new Error(`Cannot save draft while status is ${header.status}.`);
-      }
+      if (header.status !== "DRAFT" && header.status !== "REOPENED") throw new Error(`Cannot save draft while status is ${header.status}.`);
       const detail = this.buildDetailSync(header);
       const issues = validateTimesheet({
         periodYm: cmd.periodYm,
@@ -734,9 +884,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async releaseMonth(cmd: ReleaseCommand): Promise<TimesheetDetail> {
     return this.runInTx(() => {
       const header = this.findOrCreateHeaderSync(cmd.tenantId, cmd.userId, cmd.periodYm);
-      if (header.status !== "DRAFT" && header.status !== "REOPENED") {
-        throw new Error(`Cannot release from status ${header.status}.`);
-      }
+      if (header.status !== "DRAFT" && header.status !== "REOPENED") throw new Error(`Cannot release from status ${header.status}.`);
       const detail = this.buildDetailSync(header);
       const serviceCodes = this.getServiceCodes(cmd.tenantId);
       const issues = validateTimesheet({
@@ -754,11 +902,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       });
       if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
-      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, {
-        status: "RELEASED",
-        submittedAt: nowIso(),
-        editedByApprover: false
-      });
+      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, { status: "RELEASED", submittedAt: nowIso(), editedByApprover: false });
       this.replaceLayerLinesSync(header.id, "DRAFT", cmd.lines);
       this.replaceLayerLinesSync(header.id, "SUBMITTED_SNAPSHOT", cmd.lines);
       this.replaceLayerLinesSync(header.id, "WORKING_APPROVED", cmd.lines);
@@ -773,9 +917,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async saveApproverEdits(cmd: ApproverEditCommand): Promise<TimesheetDetail> {
     return this.runInTx(() => {
       const header = this.findOrCreateHeaderSync(cmd.tenantId, cmd.userId, cmd.periodYm);
-      if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
-        throw new Error(`Cannot edit in Approver mode while status is ${header.status}.`);
-      }
+      if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") throw new Error(`Cannot edit in Approver mode while status is ${header.status}.`);
       const detail = this.buildDetailSync(header);
       const serviceCodes = this.getServiceCodes(cmd.tenantId);
       const issues = validateTimesheet({
@@ -799,17 +941,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
         approvedAt: cmd.approveAfterSave ? nowIso() : header.approvedAt,
         approvedBy: cmd.approveAfterSave ? cmd.actorId : header.approvedBy
       });
-      // Immutable SUBMITTED_SNAPSHOT is NEVER modified!
       this.replaceLayerLinesSync(header.id, "WORKING_APPROVED", cmd.lines);
-      this.recordAudit(
-        cmd.tenantId,
-        "TIMESHEET",
-        header.id,
-        cmd.approveAfterSave ? "EDITED_AND_APPROVED_BY_APPROVER" : "EDITED_BY_APPROVER",
-        cmd.actorId,
-        "Working copy updated while preserving immutable consultant snapshot.",
-        { periodYm: cmd.periodYm, weightedHours: calcWeightedHours(cmd.lines, serviceCodes) }
-      );
+      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, cmd.approveAfterSave ? "EDITED_AND_APPROVED_BY_APPROVER" : "EDITED_BY_APPROVER", cmd.actorId, "Working copy updated while preserving immutable consultant snapshot.", {
+        periodYm: cmd.periodYm,
+        weightedHours: calcWeightedHours(cmd.lines, serviceCodes)
+      });
       return this.buildDetailSync(updated);
     });
   }
@@ -817,13 +953,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async approveMonth(cmd: ApproveCommand): Promise<TimesheetDetail> {
     return this.runInTx(() => {
       const header = this.findOrCreateHeaderSync(cmd.tenantId, cmd.userId, cmd.periodYm);
-      if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
-        throw new Error(`Cannot approve from status ${header.status}.`);
-      }
+      if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") throw new Error(`Cannot approve from status ${header.status}.`);
       const detail = this.buildDetailSync(header);
       const params = this.getSystemParamsSync(cmd.tenantId);
       const bypassPoCap = Boolean(cmd.forceBypassPo && cmd.actorRole === "ADMIN" && params.allowAdminSuperApprove);
-
       const issues = validateTimesheet({
         periodYm: cmd.periodYm,
         todayIso: todayIso(),
@@ -840,20 +973,11 @@ export class SqliteStorageAdapter implements StorageAdapter {
       });
       if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
-      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, {
-        status: "APPROVED",
-        approvedAt: nowIso(),
-        approvedBy: cmd.actorId
+      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, { status: "APPROVED", approvedAt: nowIso(), approvedBy: cmd.actorId });
+      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, bypassPoCap ? "FORCED_PO_BYPASS" : "APPROVED", cmd.actorId, cmd.reason ?? null, {
+        periodYm: cmd.periodYm,
+        weightedHours: detail.weightedTotal
       });
-      this.recordAudit(
-        cmd.tenantId,
-        "TIMESHEET",
-        header.id,
-        bypassPoCap ? "FORCED_PO_BYPASS" : "APPROVED",
-        cmd.actorId,
-        cmd.reason ?? null,
-        { periodYm: cmd.periodYm, weightedHours: detail.weightedTotal }
-      );
       return this.buildDetailSync(updated);
     });
   }
@@ -886,9 +1010,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       });
       this.replaceLayerLinesSync(header.id, "DRAFT", detail.activeLines);
       this.replaceLayerLinesSync(header.id, "WORKING_APPROVED", []);
-      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "REJECTED", cmd.actorId, cmd.comment.trim(), {
-        periodYm: cmd.periodYm
-      });
+      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "REJECTED", cmd.actorId, cmd.comment.trim(), { periodYm: cmd.periodYm });
       return this.buildDetailSync(updated);
     });
   }
@@ -913,14 +1035,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
       });
       if (hasBlockingErrors(issues)) throw new ValidationFailedError(issues);
 
-      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, {
-        status: "RELEASED",
-        approvedAt: null,
-        approvedBy: null
-      });
-      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "UNAPPROVED", cmd.actorId, cmd.reason ?? null, {
-        periodYm: cmd.periodYm
-      });
+      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, { status: "RELEASED", approvedAt: null, approvedBy: null });
+      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "UNAPPROVED", cmd.actorId, cmd.reason ?? null, { periodYm: cmd.periodYm });
       return this.buildDetailSync(updated);
     });
   }
@@ -929,13 +1045,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.runInTx(() => {
       const header = this.findOrCreateHeaderSync(cmd.tenantId, cmd.userId, cmd.periodYm);
       if (!cmd.comment.trim()) throw new Error("Correction comment is required.");
-      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, {
-        status: "CORRECTION_REQ",
-        lastComment: cmd.comment.trim()
-      });
-      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "CORRECTION_REQUESTED", cmd.actorId, cmd.comment.trim(), {
-        periodYm: cmd.periodYm
-      });
+      const updated = this.updateHeaderOptimistic(header, cmd.expectedVersion, { status: "CORRECTION_REQ", lastComment: cmd.comment.trim() });
+      this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "CORRECTION_REQUESTED", cmd.actorId, cmd.comment.trim(), { periodYm: cmd.periodYm });
       return this.buildDetailSync(updated);
     });
   }
@@ -947,9 +1058,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const rows: ApprovalWorklistRow[] = [];
 
     for (const user of users) {
-      if (!user.roles.includes("CONSULTANT") || user.roles.includes("ADMIN")) continue;
+      if (!user.active) continue;
       if (filter.orgUnitId && filter.orgUnitId !== "ALL" && user.orgUnitId !== filter.orgUnitId) continue;
-
       const rawHdr = this.db
         .prepare("SELECT * FROM timesheet_headers WHERE tenant_id = ? AND user_id = ? AND period_ym = ?")
         .get(filter.tenantId, user.id, filter.periodYm) as Record<string, unknown> | undefined;
@@ -983,31 +1093,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
 
       if (filter.search?.trim()) {
         const q = filter.search.trim().toLowerCase();
-        const hay = `${row.employeeName} ${row.externalEmpId} ${row.orgUnitName} ${row.lastComment ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) continue;
+        if (!`${row.employeeName} ${row.externalEmpId} ${row.orgUnitName} ${row.lastComment ?? ""}`.toLowerCase().includes(q)) continue;
       }
-
       rows.push(row);
     }
 
-    const priority: Record<ApprovalWorklistRow["status"], number> = {
-      CORRECTION_REQ: 0,
-      RELEASED: 1,
-      APPROVED: 2,
-      DRAFT: 3,
-      REOPENED: 4
-    };
+    const priority: Record<ApprovalWorklistRow["status"], number> = { CORRECTION_REQ: 0, RELEASED: 1, APPROVED: 2, DRAFT: 3, REOPENED: 4 };
     return rows.sort((a, b) => priority[a.status] - priority[b.status] || a.employeeName.localeCompare(b.employeeName));
   }
 
   async listPeriodCutoffs(tenantId: string, year?: number): Promise<PeriodCutoff[]> {
     const rows = year
-      ? (this.db
-          .prepare("SELECT * FROM period_cutoffs WHERE tenant_id = ? AND period_ym LIKE ? ORDER BY period_ym DESC")
-          .all(tenantId, `${year}%`) as Record<string, unknown>[])
-      : (this.db
-          .prepare("SELECT * FROM period_cutoffs WHERE tenant_id = ? ORDER BY period_ym DESC")
-          .all(tenantId) as Record<string, unknown>[]);
+      ? (this.db.prepare("SELECT * FROM period_cutoffs WHERE tenant_id = ? AND period_ym LIKE ? ORDER BY period_ym DESC").all(tenantId, `${year}%`) as Record<string, unknown>[])
+      : (this.db.prepare("SELECT * FROM period_cutoffs WHERE tenant_id = ? ORDER BY period_ym DESC").all(tenantId) as Record<string, unknown>[]);
 
     return rows.map((r) => ({
       id: String(r.id),
@@ -1030,32 +1128,18 @@ export class SqliteStorageAdapter implements StorageAdapter {
              approver_cutoff = excluded.approver_cutoff,
              is_open = excluded.is_open`
         )
-        .run(
-          cutoff.id || `cut-${cutoff.periodYm}`,
-          cutoff.tenantId,
-          cutoff.periodYm,
-          cutoff.consultantCutoff,
-          cutoff.approverCutoff,
-          cutoff.isOpen ? 1 : 0
-        );
+        .run(cutoff.id || `cut-${cutoff.periodYm}`, cutoff.tenantId, cutoff.periodYm, cutoff.consultantCutoff, cutoff.approverCutoff, cutoff.isOpen ? 1 : 0);
       this.recordAudit(cutoff.tenantId, "PERIOD_CUTOFF", cutoff.periodYm, "CUTOFF_SAVED", actorId, null, cutoff);
     });
     return cutoff;
   }
 
-  async initializeYearCutoffs(
-    tenantId: string,
-    year: number,
-    overwrite: boolean,
-    actorId: string
-  ): Promise<PeriodCutoff[]> {
+  async initializeYearCutoffs(tenantId: string, year: number, overwrite: boolean, actorId: string): Promise<PeriodCutoff[]> {
     const country = this.getTenant(tenantId).holidayCountry;
     this.runInTx(() => {
       for (let m = 1; m <= 12; m++) {
         const ym = `${year}${String(m).padStart(2, "0")}`;
-        const existing = this.db
-          .prepare("SELECT id FROM period_cutoffs WHERE tenant_id = ? AND period_ym = ?")
-          .get(tenantId, ym);
+        const existing = this.db.prepare("SELECT id FROM period_cutoffs WHERE tenant_id = ? AND period_ym = ?").get(tenantId, ym);
         if (existing && !overwrite) continue;
         const p = proposeWorkingDayCutoffs(ym, country);
         this.db
@@ -1069,10 +1153,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
           )
           .run(`cut-${ym}`, tenantId, ym, p.consultantCutoff, p.approverCutoff);
       }
-      this.recordAudit(tenantId, "PERIOD_CUTOFF", String(year), "YEAR_INITIALIZED", actorId, `Initialized 12 months for ${year}`, {
-        year,
-        overwrite
-      });
+      this.recordAudit(tenantId, "PERIOD_CUTOFF", String(year), "YEAR_INITIALIZED", actorId, `Initialized 12 months for ${year}`, { year, overwrite });
     });
     return this.listPeriodCutoffs(tenantId, year);
   }
@@ -1080,9 +1161,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async listPoBudgets(tenantId: string, periodYm: string): Promise<PoBudgetRow[]> {
     const users = new Map(this.getUsers(tenantId).map((u) => [u.id, u]));
     const orgs = new Map(this.getOrgUnits(tenantId).map((o) => [o.id, o]));
-    const rawBudgets = this.db
-      .prepare("SELECT * FROM po_budgets WHERE tenant_id = ? AND period_ym = ?")
-      .all(tenantId, periodYm) as Record<string, unknown>[];
+    const rawBudgets = this.db.prepare("SELECT * FROM po_budgets WHERE tenant_id = ? AND period_ym = ?").all(tenantId, periodYm) as Record<string, unknown>[];
 
     const out: PoBudgetRow[] = [];
     for (const b of rawBudgets) {
@@ -1094,8 +1173,6 @@ export class SqliteStorageAdapter implements StorageAdapter {
         .get(tenantId, userId, periodYm) as Record<string, unknown> | undefined;
       const consumedWeighted = rawHdr ? this.buildDetailSync(this.mapHeader(rawHdr)).weightedTotal : 0;
       const allocatedHours = Number(b.allocated_hours);
-      const remainingHours = round2(allocatedHours - consumedWeighted);
-
       out.push({
         userId,
         externalEmpId: user.externalEmpId,
@@ -1106,7 +1183,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
         poItem: String(b.po_item),
         allocatedHours,
         consumedWeighted,
-        remainingHours,
+        remainingHours: round2(allocatedHours - consumedWeighted),
         utilizationPct: allocatedHours > 0 ? round2((consumedWeighted / allocatedHours) * 100) : 0
       });
     }
@@ -1128,7 +1205,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       userId,
       periodYm,
       poNumber: poNumber || `PO-${periodYm}-${userId}`,
-      poItem: poItem || "00010",
+      poItem: poItem || "L1",
       allocatedHours: round2(allocatedHours),
       updatedBy: actorId,
       updatedAt: nowIso()
@@ -1145,28 +1222,13 @@ export class SqliteStorageAdapter implements StorageAdapter {
              updated_by = excluded.updated_by,
              updated_at = excluded.updated_at`
         )
-        .run(
-          record.id,
-          record.tenantId,
-          record.userId,
-          record.periodYm,
-          record.poNumber,
-          record.poItem,
-          record.allocatedHours,
-          record.updatedBy,
-          record.updatedAt
-        );
+        .run(record.id, record.tenantId, record.userId, record.periodYm, record.poNumber, record.poItem, record.allocatedHours, record.updatedBy, record.updatedAt);
       this.recordAudit(tenantId, "PO_BUDGET", record.id, "PO_BUDGET_UPSERTED", actorId, null, record);
     });
     return record;
   }
 
-  async bulkUpsertPoBudgets(
-    tenantId: string,
-    periodYm: string,
-    rows: PoBudgetImportRow[],
-    actorId: string
-  ): Promise<{ inserted: number; updated: number; skipped: number }> {
+  async bulkUpsertPoBudgets(tenantId: string, periodYm: string, rows: PoBudgetImportRow[], actorId: string): Promise<{ inserted: number; updated: number; skipped: number }> {
     const userByEmpId = new Map(this.getUsers(tenantId).map((u) => [u.externalEmpId.toUpperCase(), u]));
     let inserted = 0;
     let updated = 0;
@@ -1187,39 +1249,16 @@ export class SqliteStorageAdapter implements StorageAdapter {
         if (existing) {
           this.db
             .prepare("UPDATE po_budgets SET allocated_hours = ?, po_number = ?, po_item = ?, updated_by = ?, updated_at = ? WHERE id = ?")
-            .run(
-              round2(r.allocatedHours),
-              r.poNumber || existing.po_number,
-              r.poItem || existing.po_item,
-              actorId,
-              ts,
-              existing.id
-            );
+            .run(round2(r.allocatedHours), r.poNumber || existing.po_number, r.poItem || existing.po_item, actorId, ts, existing.id);
           updated++;
         } else {
           this.db
-            .prepare(
-              "INSERT INTO po_budgets (id, tenant_id, user_id, period_ym, po_number, po_item, allocated_hours, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            .run(
-              `po-${user.id}-${periodYm}`,
-              tenantId,
-              user.id,
-              periodYm,
-              r.poNumber || `PO-${periodYm}-${user.externalEmpId}`,
-              r.poItem || "00010",
-              round2(r.allocatedHours),
-              actorId,
-              ts
-            );
+            .prepare("INSERT INTO po_budgets (id, tenant_id, user_id, period_ym, po_number, po_item, allocated_hours, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .run(`po-${user.id}-${periodYm}`, tenantId, user.id, periodYm, r.poNumber || `PO-${periodYm}-${user.externalEmpId}`, r.poItem || "L1", round2(r.allocatedHours), actorId, ts);
           inserted++;
         }
       }
-      this.recordAudit(tenantId, "PO_BUDGET", periodYm, "BULK_PO_IMPORT", actorId, `Bulk PO import: ${inserted} new, ${updated} updated.`, {
-        inserted,
-        updated,
-        skipped
-      });
+      this.recordAudit(tenantId, "PO_BUDGET", periodYm, "BULK_PO_IMPORT", actorId, `Bulk PO import: ${inserted} new, ${updated} updated.`, { inserted, updated, skipped });
     });
 
     return { inserted, updated, skipped };
@@ -1234,43 +1273,26 @@ export class SqliteStorageAdapter implements StorageAdapter {
       let updated = header;
       if (cmd.action === "UNAPPROVE") {
         if (header.status !== "APPROVED") throw new Error("Timesheet is not Approved.");
-        updated = this.updateHeaderOptimistic(header, header.version, {
-          status: "RELEASED",
-          approvedAt: null,
-          approvedBy: null
-        });
+        updated = this.updateHeaderOptimistic(header, header.version, { status: "RELEASED", approvedAt: null, approvedBy: null });
         this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "ADMIN_UNAPPROVE", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
       } else if (cmd.action === "UNRELEASE") {
-        if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
-          throw new Error("Timesheet must be Released or Correction Requested.");
-        }
-        updated = this.updateHeaderOptimistic(header, header.version, {
-          status: "DRAFT",
-          submittedAt: null,
-          editedByApprover: false
-        });
+        if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") throw new Error("Timesheet must be Released or Correction Requested.");
+        updated = this.updateHeaderOptimistic(header, header.version, { status: "DRAFT", submittedAt: null, editedByApprover: false });
         this.replaceLayerLinesSync(header.id, "DRAFT", detail.activeLines);
         this.replaceLayerLinesSync(header.id, "WORKING_APPROVED", []);
         this.replaceLayerLinesSync(header.id, "SUBMITTED_SNAPSHOT", []);
         this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "ADMIN_UNRELEASE", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
       } else if (cmd.action === "FORCE_APPROVE") {
         if (!params.allowAdminSuperApprove) throw new Error("Admin Force Approve is disabled in System Parameters.");
-        updated = this.updateHeaderOptimistic(header, header.version, {
-          status: "APPROVED",
-          approvedAt: nowIso(),
-          approvedBy: cmd.actorId
-        });
+        updated = this.updateHeaderOptimistic(header, header.version, { status: "APPROVED", approvedAt: nowIso(), approvedBy: cmd.actorId });
         this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "FORCED_PO_BYPASS", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
       } else if (cmd.action === "REPLAY_SNAPSHOT") {
         const snap = this.getLayerLinesSync(header.id, "SUBMITTED_SNAPSHOT");
         if (snap.length === 0) throw new Error("No submitted snapshot available to replay.");
         this.replaceLayerLinesSync(header.id, "WORKING_APPROVED", snap);
         updated = this.updateHeaderOptimistic(header, header.version, { editedByApprover: false });
-        this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "ADMIN_REPLAY_SNAPSHOT", cmd.actorId, cmd.reason, {
-          restoredLines: snap.length
-        });
+        this.recordAudit(cmd.tenantId, "TIMESHEET", header.id, "ADMIN_REPLAY_SNAPSHOT", cmd.actorId, cmd.reason, { restoredLines: snap.length });
       }
-
       return this.buildDetailSync(updated);
     });
   }
@@ -1279,18 +1301,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const rawHeaders = this.db
       .prepare("SELECT * FROM timesheet_headers WHERE tenant_id = ? AND period_ym = ? AND status = 'APPROVED'")
       .all(tenantId, periodYm) as Record<string, unknown>[];
-
     const approvedDetails = rawHeaders.map((r) => this.buildDetailSync(this.mapHeader(r)));
     const prevBatches = await this.listExportBatches(tenantId, periodYm);
-
-    return computeAccountingNetDelta(
-      periodYm,
-      approvedDetails,
-      prevBatches,
-      this.getUsers(tenantId),
-      this.getCostObjects(tenantId),
-      this.getServiceCodes(tenantId)
-    );
+    return computeAccountingNetDelta(periodYm, approvedDetails, prevBatches, this.getUsers(tenantId), this.getCostObjects(tenantId), this.getServiceCodes(tenantId));
   }
 
   async executeAccountingExport(tenantId: string, periodYm: string, actorId: string): Promise<ExportBatch> {
@@ -1307,45 +1320,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
       totalWeightedDelta: round2(lines.reduce((s, l) => s + l.weightedHours, 0)),
       lines
     };
-
     this.runInTx(() => {
       this.db
-        .prepare(
-          "INSERT INTO export_batches (id, tenant_id, period_ym, exported_at, exported_by, line_count, total_hours_delta, total_weighted_delta, lines_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        .run(
-          batch.id,
-          batch.tenantId,
-          batch.periodYm,
-          batch.exportedAt,
-          batch.exportedBy,
-          batch.lineCount,
-          batch.totalHoursDelta,
-          batch.totalWeightedDelta,
-          JSON.stringify(batch.lines)
-        );
-      this.recordAudit(
-        tenantId,
-        "EXPORT_BATCH",
-        batch.id,
-        "ACCOUNTING_EXPORT_COMMITTED",
-        actorId,
-        `Exported ${batch.lineCount} net-delta lines (${batch.totalHoursDelta.toFixed(2)} h).`,
-        { batchId: batch.id, totalHoursDelta: batch.totalHoursDelta }
-      );
+        .prepare("INSERT INTO export_batches (id, tenant_id, period_ym, exported_at, exported_by, line_count, total_hours_delta, total_weighted_delta, lines_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(batch.id, batch.tenantId, batch.periodYm, batch.exportedAt, batch.exportedBy, batch.lineCount, batch.totalHoursDelta, batch.totalWeightedDelta, JSON.stringify(batch.lines));
+      this.recordAudit(tenantId, "EXPORT_BATCH", batch.id, "ACCOUNTING_EXPORT_COMMITTED", actorId, `Exported ${batch.lineCount} net-delta lines.`, { batchId: batch.id });
     });
     return batch;
   }
 
   async listExportBatches(tenantId: string, periodYm?: string): Promise<ExportBatch[]> {
     const rows = periodYm
-      ? (this.db
-          .prepare("SELECT * FROM export_batches WHERE tenant_id = ? AND period_ym = ? ORDER BY exported_at DESC")
-          .all(tenantId, periodYm) as Record<string, unknown>[])
-      : (this.db
-          .prepare("SELECT * FROM export_batches WHERE tenant_id = ? ORDER BY exported_at DESC")
-          .all(tenantId) as Record<string, unknown>[]);
-
+      ? (this.db.prepare("SELECT * FROM export_batches WHERE tenant_id = ? AND period_ym = ? ORDER BY exported_at DESC").all(tenantId, periodYm) as Record<string, unknown>[])
+      : (this.db.prepare("SELECT * FROM export_batches WHERE tenant_id = ? ORDER BY exported_at DESC").all(tenantId) as Record<string, unknown>[]);
     return rows.map((r) => ({
       id: String(r.id),
       tenantId: String(r.tenant_id),
@@ -1375,9 +1362,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async listAuditEvents(tenantId: string, limit = 100): Promise<AuditEvent[]> {
-    const rows = this.db
-      .prepare("SELECT * FROM audit_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?")
-      .all(tenantId, limit) as Record<string, unknown>[];
+    const rows = this.db.prepare("SELECT * FROM audit_events WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?").all(tenantId, limit) as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
       tenantId: String(r.tenant_id),
@@ -1390,5 +1375,150 @@ export class SqliteStorageAdapter implements StorageAdapter {
       payloadJson: String(r.payload_json),
       createdAt: String(r.created_at)
     }));
+  }
+
+  // --- v0.2.0 Master Data, Branding & Licensing ---
+
+  async updateTenant(tenantId: string, update: TenantUpdateCommand, actorId: string): Promise<Tenant> {
+    this.runInTx(() => {
+      this.db
+        .prepare("UPDATE tenants SET name = ?, default_locale = ?, holiday_country = ?, branding_json = ? WHERE id = ?")
+        .run(update.name.trim(), update.defaultLocale, update.holidayCountry, JSON.stringify(update.branding), tenantId);
+      this.recordAudit(tenantId, "BRANDING", tenantId, "TENANT_BRANDING_UPDATED", actorId, `Updated branding (${update.branding.primaryColor})`, {
+        name: update.name,
+        primaryColor: update.branding.primaryColor
+      });
+    });
+    return this.getTenant(tenantId);
+  }
+
+  async upsertOrgUnit(orgUnit: OrgUnit, actorId: string): Promise<OrgUnit> {
+    const id = orgUnit.id || `org-${Date.now()}`;
+    const record: OrgUnit = { ...orgUnit, id };
+    this.runInTx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO org_units (id, tenant_id, code, name, manager_user_id) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET code = excluded.code, name = excluded.name, manager_user_id = excluded.manager_user_id`
+        )
+        .run(record.id, record.tenantId, record.code.trim(), record.name.trim(), record.managerUserId);
+      this.recordAudit(record.tenantId, "MASTER_DATA", record.id, "ORG_UNIT_SAVED", actorId, record.name, record);
+    });
+    return record;
+  }
+
+  async deleteOrgUnit(tenantId: string, orgUnitId: string, actorId: string): Promise<void> {
+    this.runInTx(() => {
+      this.db.prepare("DELETE FROM org_units WHERE tenant_id = ? AND id = ?").run(tenantId, orgUnitId);
+      this.recordAudit(tenantId, "MASTER_DATA", orgUnitId, "ORG_UNIT_DELETED", actorId, null, { orgUnitId });
+    });
+  }
+
+  async upsertUser(user: User, actorId: string, password?: string): Promise<User> {
+    const id = user.id || `u-${Date.now()}`;
+    const record: User = { ...user, id, email: user.email.trim().toLowerCase() };
+    this.runInTx(() => {
+      const existing = this.db.prepare("SELECT password_hash FROM users WHERE id = ?").get(id) as { password_hash: string | null } | undefined;
+      const pwHash = password && password.trim().length > 0 ? hashPassword(password) : existing?.password_hash ?? hashPassword("ChangeMe123!");
+      this.db
+        .prepare(
+          `INSERT INTO users (id, tenant_id, external_emp_id, email, full_name, roles_json, org_unit_id, active, password_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             external_emp_id = excluded.external_emp_id,
+             email = excluded.email,
+             full_name = excluded.full_name,
+             roles_json = excluded.roles_json,
+             org_unit_id = excluded.org_unit_id,
+             active = excluded.active,
+             password_hash = excluded.password_hash`
+        )
+        .run(record.id, record.tenantId, record.externalEmpId.trim(), record.email, record.fullName.trim(), JSON.stringify(record.roles), record.orgUnitId, record.active ? 1 : 0, pwHash);
+      this.recordAudit(record.tenantId, "MASTER_DATA", record.id, existing ? "USER_UPDATED" : "USER_CREATED", actorId, record.fullName, {
+        externalEmpId: record.externalEmpId,
+        roles: record.roles
+      });
+    });
+    return record;
+  }
+
+  async upsertCostObject(costObject: CostObject, actorId: string): Promise<CostObject> {
+    const id = costObject.id || `co-${Date.now()}`;
+    const record: CostObject = { ...costObject, id };
+    this.runInTx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO cost_objects (id, tenant_id, object_type, code, sub_code, label, org_unit_id, status, valid_from, valid_to)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             object_type = excluded.object_type,
+             code = excluded.code,
+             sub_code = excluded.sub_code,
+             label = excluded.label,
+             org_unit_id = excluded.org_unit_id,
+             status = excluded.status,
+             valid_from = excluded.valid_from,
+             valid_to = excluded.valid_to`
+        )
+        .run(record.id, record.tenantId, record.objectType, record.code.trim(), record.subCode.trim(), record.label.trim(), record.orgUnitId, record.status, record.validFrom, record.validTo);
+      this.recordAudit(record.tenantId, "MASTER_DATA", record.id, "COST_OBJECT_SAVED", actorId, `${record.code} ${record.label}`, record);
+    });
+    return record;
+  }
+
+  async upsertServiceCode(serviceCode: ServiceCode, actorId: string): Promise<ServiceCode> {
+    const code = serviceCode.code.toUpperCase().trim();
+    const id = serviceCode.id || `sc-${code.toLowerCase()}-${Date.now()}`;
+    const record: ServiceCode = { ...serviceCode, id, code, poWeight: round2(serviceCode.poWeight) };
+    this.runInTx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO service_codes (id, tenant_id, code, label, po_weight, sort_order, active)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             code = excluded.code,
+             label = excluded.label,
+             po_weight = excluded.po_weight,
+             sort_order = excluded.sort_order,
+             active = excluded.active`
+        )
+        .run(record.id, record.tenantId, record.code, record.label.trim(), record.poWeight, record.sortOrder, record.active ? 1 : 0);
+      this.recordAudit(record.tenantId, "MASTER_DATA", record.code, "SERVICE_CODE_SAVED", actorId, `${record.code} (${record.poWeight}x)`, record);
+    });
+    return record;
+  }
+
+  async getLicenseStatus(tenantId: string): Promise<LicenseStatus> {
+    const row = this.db.prepare("SELECT license_key FROM tenants WHERE id = ?").get(tenantId) as { license_key: string | null } | undefined;
+    const rawKey = (row?.license_key || this.envLicenseKey || "").trim() || null;
+    const activeRow = this.db.prepare("SELECT COUNT(*) as cnt FROM users WHERE tenant_id = ? AND active = 1").get(tenantId) as { cnt: number };
+    return verifyLicenseKey(rawKey, activeRow.cnt);
+  }
+
+  async activateLicenseKey(tenantId: string, licenseKey: string, actorId: string): Promise<LicenseStatus> {
+    const trimmed = licenseKey.trim();
+    const activeRow = this.db.prepare("SELECT COUNT(*) as cnt FROM users WHERE tenant_id = ? AND active = 1").get(tenantId) as { cnt: number };
+    if (!trimmed) {
+      this.runInTx(() => {
+        this.db.prepare("UPDATE tenants SET license_key = NULL WHERE id = ?").run(tenantId);
+        this.recordAudit(tenantId, "LICENSE", tenantId, "LICENSE_CLEARED", actorId, "Reverted to Community AGPLv3", {});
+      });
+      return verifyLicenseKey(this.envLicenseKey ?? null, activeRow.cnt);
+    }
+
+    const status = await verifyLicenseKey(trimmed, activeRow.cnt);
+    if (status.state === "INVALID_SIGNATURE") {
+      throw new Error(status.message);
+    }
+
+    this.runInTx(() => {
+      this.db.prepare("UPDATE tenants SET license_key = ? WHERE id = ?").run(trimmed, tenantId);
+      this.recordAudit(tenantId, "LICENSE", status.payload?.licenseId ?? tenantId, "LICENSE_ACTIVATED", actorId, status.message, {
+        customer: status.payload?.customer,
+        tier: status.payload?.tier,
+        expiresAt: status.payload?.expiresAt
+      });
+    });
+    return status;
   }
 }

@@ -3,10 +3,15 @@ services:
     build: .
     container_name: taktsheet
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:3000"
     environment:
       - PORT=3000
+      - HOST=0.0.0.0
+      - TAKTSHEET_MODE=${TAKTSHEET_MODE:-demo}
       - TAKTSHEET_DB_PATH=/data/taktsheet.db
+      - TAKTSHEET_AUTH_SECRET=${TAKTSHEET_AUTH_SECRET:-change-me-in-production-32-chars-minimum}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - TAKTSHEET_LICENSE_KEY=${TAKTSHEET_LICENSE_KEY:-}
     volumes:
       - taktsheet_data:/data
     restart: unless-stopped

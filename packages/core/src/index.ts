@@ -4,5 +4,6 @@ export * from "./math.js";
 export * from "./validator.js";
 export * from "./bulkParser.js";
 export * from "./deltaExport.js";
+export * from "./licensing.js";
 export * from "./seed.js";
 export * from "./demoAdapter.js";

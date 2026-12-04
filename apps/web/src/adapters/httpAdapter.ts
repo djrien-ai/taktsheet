@@ -7,10 +7,15 @@ import {
   type ApproveCommand,
   type ApproverEditCommand,
   type AuditEvent,
+  type AuthSession,
   type BootstrapPayload,
   type CorrectionRequestCommand,
+  type CostObject,
   type ExportBatch,
   type ExportBatchLine,
+  type InitialSetupCommand,
+  type LicenseStatus,
+  type OrgUnit,
   type PeriodCutoff,
   type PoBudget,
   type PoBudgetImportRow,
@@ -18,26 +23,27 @@ import {
   type RejectCommand,
   type ReleaseCommand,
   type SaveDraftCommand,
+  type ServiceCode,
   type StorageAdapter,
   type SystemParameters,
+  type Tenant,
+  type TenantUpdateCommand,
   type TimesheetDetail,
   type TimesheetLineInput,
-  type UnapproveCommand
+  type UnapproveCommand,
+  type User
 } from "@taktsheet/core";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: "include",
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 409) {
-      throw new ConcurrencyConflictError(body.error);
-    }
-    if (res.status === 422 && Array.isArray(body.issues)) {
-      throw new ValidationFailedError(body.issues);
-    }
+    if (res.status === 409) throw new ConcurrencyConflictError(body.error);
+    if (res.status === 422 && Array.isArray(body.issues)) throw new ValidationFailedError(body.issues);
     throw new Error(body.error || `Request failed (${res.status})`);
   }
   return body as T;
@@ -45,6 +51,22 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export class HttpApiAdapter implements StorageAdapter {
   readonly adapterName = "SQLite REST API";
+
+  async getSession(): Promise<AuthSession> {
+    return reqJson("/api/auth/session");
+  }
+
+  async completeSetup(cmd: InitialSetupCommand): Promise<{ user: User }> {
+    return reqJson("/api/auth/setup", { method: "POST", body: JSON.stringify(cmd) });
+  }
+
+  async login(email: string, password: string): Promise<{ user: User }> {
+    return reqJson("/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+  }
+
+  async logout(): Promise<void> {
+    await reqJson("/api/auth/logout", { method: "POST", body: "{}" });
+  }
 
   async bootstrap(): Promise<BootstrapPayload> {
     return reqJson("/api/bootstrap");
@@ -99,8 +121,7 @@ export class HttpApiAdapter implements StorageAdapter {
   }
 
   async listPeriodCutoffs(_t: string, year?: number): Promise<PeriodCutoff[]> {
-    const q = year ? `?year=${year}` : "";
-    return reqJson(`/api/admin/cutoffs${q}`);
+    return reqJson(`/api/admin/cutoffs${year ? `?year=${year}` : ""}`);
   }
 
   async upsertPeriodCutoff(cutoff: PeriodCutoff, actorId: string): Promise<PeriodCutoff> {
@@ -115,31 +136,15 @@ export class HttpApiAdapter implements StorageAdapter {
     return reqJson(`/api/admin/po-budgets?periodYm=${encodeURIComponent(periodYm)}`);
   }
 
-  async upsertPoBudget(
-    _t: string,
-    userId: string,
-    periodYm: string,
-    allocatedHours: number,
-    poNumber: string,
-    poItem: string,
-    actorId: string
-  ): Promise<PoBudget> {
+  async upsertPoBudget(_t: string, userId: string, periodYm: string, allocatedHours: number, poNumber: string, poItem: string, actorId: string): Promise<PoBudget> {
     return reqJson("/api/admin/po-budgets", {
       method: "POST",
       body: JSON.stringify({ userId, periodYm, allocatedHours, poNumber, poItem, actorId })
     });
   }
 
-  async bulkUpsertPoBudgets(
-    _t: string,
-    periodYm: string,
-    rows: PoBudgetImportRow[],
-    actorId: string
-  ): Promise<{ inserted: number; updated: number; skipped: number }> {
-    return reqJson("/api/admin/po-budgets/bulk", {
-      method: "POST",
-      body: JSON.stringify({ periodYm, rows, actorId })
-    });
+  async bulkUpsertPoBudgets(_t: string, periodYm: string, rows: PoBudgetImportRow[], actorId: string): Promise<{ inserted: number; updated: number; skipped: number }> {
+    return reqJson("/api/admin/po-budgets/bulk", { method: "POST", body: JSON.stringify({ periodYm, rows, actorId }) });
   }
 
   async adminUnlock(cmd: AdminUnlockCommand): Promise<TimesheetDetail> {
@@ -155,8 +160,7 @@ export class HttpApiAdapter implements StorageAdapter {
   }
 
   async listExportBatches(_t: string, periodYm?: string): Promise<ExportBatch[]> {
-    const q = periodYm ? `?periodYm=${encodeURIComponent(periodYm)}` : "";
-    return reqJson(`/api/admin/exports/batches${q}`);
+    return reqJson(`/api/admin/exports/batches${periodYm ? `?periodYm=${encodeURIComponent(periodYm)}` : ""}`);
   }
 
   async getSystemParameters(): Promise<SystemParameters> {
@@ -169,5 +173,37 @@ export class HttpApiAdapter implements StorageAdapter {
 
   async listAuditEvents(_t: string, limit = 100): Promise<AuditEvent[]> {
     return reqJson(`/api/audit?limit=${limit}`);
+  }
+
+  async updateTenant(_t: string, update: TenantUpdateCommand, actorId: string): Promise<Tenant> {
+    return reqJson("/api/admin/tenant", { method: "POST", body: JSON.stringify({ update, actorId }) });
+  }
+
+  async upsertOrgUnit(orgUnit: OrgUnit, actorId: string): Promise<OrgUnit> {
+    return reqJson("/api/admin/org-units", { method: "POST", body: JSON.stringify({ orgUnit, actorId }) });
+  }
+
+  async deleteOrgUnit(_t: string, orgUnitId: string, actorId: string): Promise<void> {
+    await reqJson(`/api/admin/org-units/${encodeURIComponent(orgUnitId)}?actorId=${encodeURIComponent(actorId)}`, { method: "DELETE" });
+  }
+
+  async upsertUser(user: User, actorId: string, password?: string): Promise<User> {
+    return reqJson("/api/admin/users", { method: "POST", body: JSON.stringify({ user, password, actorId }) });
+  }
+
+  async upsertCostObject(costObject: CostObject, actorId: string): Promise<CostObject> {
+    return reqJson("/api/admin/cost-objects", { method: "POST", body: JSON.stringify({ costObject, actorId }) });
+  }
+
+  async upsertServiceCode(serviceCode: ServiceCode, actorId: string): Promise<ServiceCode> {
+    return reqJson("/api/admin/service-codes", { method: "POST", body: JSON.stringify({ serviceCode, actorId }) });
+  }
+
+  async getLicenseStatus(): Promise<LicenseStatus> {
+    return reqJson("/api/admin/license");
+  }
+
+  async activateLicenseKey(_t: string, licenseKey: string, actorId: string): Promise<LicenseStatus> {
+    return reqJson("/api/admin/license", { method: "POST", body: JSON.stringify({ licenseKey, actorId }) });
   }
 }

@@ -9,7 +9,7 @@ export type TimesheetStatus =
 
 export type TimesheetLayer = "DRAFT" | "SUBMITTED_SNAPSHOT" | "WORKING_APPROVED";
 
-export type CostObjectType = "PROJECT_TASK" | "COST_CENTRE_ORDER" | "INTERNAL_ORDER";
+export type CostObjectType = "PROJECT_TASK" | "CLIENT_ENGAGEMENT" | "COST_CENTRE_ORDER" | "INTERNAL_ORDER";
 
 export type CostObjectStatus = "ACTIVE" | "CLOSED";
 
@@ -19,11 +19,54 @@ export type RuleMode = "ERROR" | "WARNING" | "OFF";
 
 export type HolidayCountry = "BE" | "NL" | "FR" | "DE" | "US";
 
+export type SidebarStyle = "DARK" | "LIGHT";
+
+export type ObjectTerminology = "PROJECT_TASK" | "CLIENT_ENGAGEMENT" | "FINOPS_ERP";
+
+export type LicenseTier = "COMMUNITY_AGPL" | "COMMERCIAL_PRO" | "COMMERCIAL_ENTERPRISE";
+
+export type LicenseFeature =
+  | "WHITE_LABEL"
+  | "SSO_ENTRA"
+  | "M365_ZERO_DB"
+  | "ERP_CONNECTORS"
+  | "PRIORITY_SLA";
+
+export interface LicensePayload {
+  issuer: string;
+  licenseId: string;
+  customer: string;
+  tier: LicenseTier;
+  maxSeats: number;
+  features: LicenseFeature[];
+  issuedAt: string;
+  expiresAt: string;
+}
+
+export interface LicenseStatus {
+  state: "COMMUNITY_AGPL" | "VALID_COMMERCIAL" | "EXPIRED" | "SEAT_LIMIT_EXCEEDED" | "INVALID_SIGNATURE";
+  licenseType: string;
+  rawKeyPreview: string | null;
+  payload: LicensePayload | null;
+  activeSeats: number;
+  maxSeats: number | null;
+  unlockedFeatures: LicenseFeature[];
+  message: string;
+}
+
+export interface TenantBranding {
+  logoDataUrl: string | null;
+  primaryColor: string;
+  sidebarStyle: SidebarStyle;
+  objectTerminology: ObjectTerminology;
+}
+
 export interface Tenant {
   id: string;
   name: string;
   defaultLocale: "EN" | "NL" | "FR" | "DE";
   holidayCountry: HolidayCountry;
+  branding: TenantBranding;
 }
 
 export interface OrgUnit {
@@ -145,7 +188,7 @@ export interface SystemParameters {
 export interface AuditEvent {
   id: string;
   tenantId: string;
-  entityType: "TIMESHEET" | "PO_BUDGET" | "PERIOD_CUTOFF" | "SYSTEM_PARAM" | "EXPORT_BATCH";
+  entityType: "TIMESHEET" | "PO_BUDGET" | "PERIOD_CUTOFF" | "SYSTEM_PARAM" | "EXPORT_BATCH" | "MASTER_DATA" | "BRANDING" | "LICENSE";
   entityId: string;
   action: string;
   actorId: string;
@@ -278,6 +321,26 @@ export interface BootstrapPayload {
   serviceCodes: ServiceCode[];
   periodCutoffs: PeriodCutoff[];
   systemParameters: SystemParameters;
+  licenseStatus: LicenseStatus;
+}
+
+export interface AuthSession {
+  mode: "demo" | "production";
+  needsSetup: boolean;
+  authenticated: boolean;
+  user: User | null;
+}
+
+export interface InitialSetupCommand {
+  companyName: string;
+  holidayCountry: HolidayCountry;
+  primaryColor: string;
+  logoDataUrl: string | null;
+  objectTerminology: ObjectTerminology;
+  adminFullName: string;
+  adminEmail: string;
+  adminPassword: string;
+  includeStarterServiceCodes: boolean;
 }
 
 export interface MutationActor {
@@ -345,6 +408,13 @@ export interface AdminUnlockCommand extends MutationActor {
   reason: string;
 }
 
+export interface TenantUpdateCommand {
+  name: string;
+  holidayCountry: HolidayCountry;
+  defaultLocale: Tenant["defaultLocale"];
+  branding: TenantBranding;
+}
+
 export interface StorageAdapter {
   readonly adapterName: string;
   bootstrap(tenantId: string): Promise<BootstrapPayload>;
@@ -390,5 +460,16 @@ export interface StorageAdapter {
   getSystemParameters(tenantId: string): Promise<SystemParameters>;
   saveSystemParameters(tenantId: string, params: SystemParameters, actorId: string): Promise<SystemParameters>;
   listAuditEvents(tenantId: string, limit?: number): Promise<AuditEvent[]>;
+
+  // Master Data, Branding & Licensing (v0.2.0)
+  updateTenant(tenantId: string, update: TenantUpdateCommand, actorId: string): Promise<Tenant>;
+  upsertOrgUnit(orgUnit: OrgUnit, actorId: string): Promise<OrgUnit>;
+  deleteOrgUnit(tenantId: string, orgUnitId: string, actorId: string): Promise<void>;
+  upsertUser(user: User, actorId: string, password?: string): Promise<User>;
+  upsertCostObject(costObject: CostObject, actorId: string): Promise<CostObject>;
+  upsertServiceCode(serviceCode: ServiceCode, actorId: string): Promise<ServiceCode>;
+  getLicenseStatus(tenantId: string): Promise<LicenseStatus>;
+  activateLicenseKey(tenantId: string, licenseKey: string, actorId: string): Promise<LicenseStatus>;
+
   resetDemo?(): Promise<void>;
 }

@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { InspectionModal } from "../components/InspectionModal";
-import { formatHours, formatPeriodLabel, formatShortPeriod, StatusBadge } from "../components/StatusBadge";
+import { formatHours, formatPeriodLabel, StatusBadge } from "../components/StatusBadge";
 
 interface Props {
   adapter: StorageAdapter;
@@ -32,6 +32,7 @@ interface Props {
   periodYm: string;
   onChangePeriod: (ym: string) => void;
   onOpenApproverEdit: (userId: string, periodYm: string) => void;
+  onPendingCountChange?: (count: number) => void;
   onToast: (msg: string, tone?: "success" | "error" | "info") => void;
 }
 
@@ -43,6 +44,7 @@ export function ApprovalsView({
   periodYm,
   onChangePeriod,
   onOpenApproverEdit,
+  onPendingCountChange,
   onToast
 }: Props) {
   const [rows, setRows] = useState<ApprovalWorklistRow[]>([]);
@@ -53,6 +55,7 @@ export function ApprovalsView({
   const [busy, setBusy] = useState(false);
 
   const [inspectDetail, setInspectDetail] = useState<TimesheetDetail | null>(null);
+  const [inspectInitialTab, setInspectInitialTab] = useState<"MATRIX" | "DIFF">("MATRIX");
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectTargets, setRejectTargets] = useState<ApprovalWorklistRow[]>([]);
   const [rejectComment, setRejectComment] = useState("");
@@ -69,12 +72,13 @@ export function ApprovalsView({
       });
       setRows(data);
       setSelectedIds(new Set());
+      onPendingCountChange?.(data.filter((r) => r.status !== "APPROVED").length);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Failed to load approval worklist", "error");
     } finally {
       setBusy(false);
     }
-  }, [adapter, onToast, orgUnitId, periodYm, search, statusFilter]);
+  }, [adapter, onPendingCountChange, onToast, orgUnitId, periodYm, search, statusFilter]);
 
   useEffect(() => {
     void loadWorklist();
@@ -85,9 +89,7 @@ export function ApprovalsView({
     const approvedCount = rows.filter((r) => r.status === "APPROVED").length;
     const baseSum = round2(rows.reduce((s, r) => s + r.baseHours, 0));
     const weightedSum = round2(rows.reduce((s, r) => s + r.weightedHours, 0));
-    const lowPoCount = rows.filter(
-      (r) => r.poRemaining !== null && r.poRemaining < bootstrap.systemParameters.lowPoWarnHours
-    ).length;
+    const lowPoCount = rows.filter((r) => r.poRemaining !== null && r.poRemaining < bootstrap.systemParameters.lowPoWarnHours).length;
     const cutoff = bootstrap.periodCutoffs.find((c) => c.periodYm === periodYm)?.approverCutoff ?? "-";
     return { openCount, approvedCount, baseSum, weightedSum, lowPoCount, cutoff };
   }, [bootstrap.periodCutoffs, bootstrap.systemParameters.lowPoWarnHours, periodYm, rows]);
@@ -110,8 +112,9 @@ export function ApprovalsView({
     else setSelectedIds(new Set(rows.map((r) => r.headerId)));
   };
 
-  const openInspect = async (row: ApprovalWorklistRow) => {
+  const openInspect = async (row: ApprovalWorklistRow, tab: "MATRIX" | "DIFF" = "MATRIX") => {
     const d = await adapter.getTimesheet(DEFAULT_TENANT_ID, row.userId, row.periodYm);
+    setInspectInitialTab(tab);
     setInspectDetail(d);
   };
 
@@ -119,7 +122,6 @@ export function ApprovalsView({
     const actionable = targets.filter((r) => r.status === "RELEASED" || r.status === "CORRECTION_REQ");
     if (actionable.length === 0) return;
     setBusy(true);
-    let ok = 0;
     try {
       for (const row of actionable) {
         await adapter.approveMonth({
@@ -130,9 +132,8 @@ export function ApprovalsView({
           actorId,
           actorRole
         });
-        ok++;
       }
-      onToast(`Approved ${ok} timesheet(s).`, "success");
+      onToast(`Approved ${actionable.length} timesheet(s).`, "success");
       setInspectDetail(null);
       await loadWorklist();
     } catch (e) {
@@ -199,215 +200,173 @@ export function ApprovalsView({
 
   return (
     <div className="space-y-4">
-      {/* 6 Team KPI Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase">To Validate</div>
-          <div className={`tabular-nums mt-1 text-2xl font-bold ${kpis.openCount > 0 ? "text-amber-600" : "text-emerald-700"}`}>
-            {kpis.openCount}
-          </div>
+      {/* Unified Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">Team Approvals</h1>
+          <p className="text-xs text-slate-500">
+            Review weighted PO consumption, inspect Dual-Snapshot Audit Diffs, and approve {formatPeriodLabel(periodYm)}.
+          </p>
         </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase">Approved</div>
-          <div className="tabular-nums mt-1 text-2xl font-bold text-emerald-700">
-            {kpis.approvedCount} / {rows.length}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase">Team Base Hours</div>
-          <div className="tabular-nums mt-1 text-2xl font-bold text-slate-900">{formatHours(kpis.baseSum)}</div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase">Weighted PO</div>
-          <div className="tabular-nums mt-1 text-2xl font-bold text-[#025DA4]">{formatHours(kpis.weightedSum)}</div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase">Low PO Alerts</div>
-          <div className={`tabular-nums mt-1 text-2xl font-bold ${kpis.lowPoCount > 0 ? "text-rose-600" : "text-slate-800"}`}>
-            {kpis.lowPoCount}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase">Approver Cutoff</div>
-          <div className="tabular-nums mt-1.5 text-base font-bold text-slate-900">{kpis.cutoff}</div>
-        </div>
-      </div>
 
-      {/* Filter & Batch Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50">
-            <button
-              type="button"
-              onClick={() => onChangePeriod(shiftPeriodYm(periodYm, -1))}
-              className="p-1.5 text-slate-600 hover:bg-slate-200/70"
-            >
+        <div className="flex items-center gap-2">
+          <div className="flex items-center rounded-xl border border-slate-200 bg-white px-1 py-0.5 shadow-2xs">
+            <button type="button" onClick={() => onChangePeriod(shiftPeriodYm(periodYm, -1))} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100">
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="min-w-[120px] px-2 text-center text-xs font-semibold text-slate-800">
-              {formatPeriodLabel(periodYm)}
-            </span>
-            <button
-              type="button"
-              onClick={() => onChangePeriod(shiftPeriodYm(periodYm, 1))}
-              className="p-1.5 text-slate-600 hover:bg-slate-200/70"
-            >
+            <span className="min-w-[120px] px-2 text-center text-xs font-semibold text-slate-800">{formatPeriodLabel(periodYm)}</span>
+            <button type="button" onClick={() => onChangePeriod(shiftPeriodYm(periodYm, 1))} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100">
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
-
-          <select
-            value={orgUnitId}
-            onChange={(e) => setOrgUnitId(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
-          >
-            <option value="ALL">All Teams</option>
-            {bootstrap.orgUnits.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium">
-            {(["ALL", "TO_VALIDATE", "APPROVED"] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setStatusFilter(s)}
-                className={`rounded-md px-2.5 py-1 transition ${
-                  statusFilter === s ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
-                }`}
-              >
-                {s === "ALL" ? "All" : s === "TO_VALIDATE" ? "To Validate" : "Approved"}
-              </button>
-            ))}
-          </div>
-
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search consultant or note..."
-              className="w-48 rounded-lg border border-slate-200 bg-white py-1.5 pr-2.5 pl-8 text-xs focus:border-[#025DA4] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Batch Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={busy || !hasActionableSelected}
-            onClick={() => handleBatchApprove(selectedRows)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" /> Approve Selected
-          </button>
-          <button
-            type="button"
-            disabled={busy || !hasActionableSelected}
-            onClick={() => {
-              setRejectTargets(selectedRows.filter((r) => r.status !== "APPROVED"));
-              setRejectModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
-          >
-            <XCircle className="h-3.5 w-3.5" /> Send Back
-          </button>
-          {bootstrap.systemParameters.allowApproverUnapprove && hasApprovedSelected && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleBatchUnapprove}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              <RotateCcw className="h-3.5 w-3.5" /> Unapprove
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Worklist Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+      {/* Compact Metric Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {[
+          { label: "To Validate", val: String(kpis.openCount), cls: kpis.openCount > 0 ? "text-amber-600" : "text-emerald-700" },
+          { label: "Approved", val: `${kpis.approvedCount} / ${rows.length}`, cls: "text-emerald-700" },
+          { label: "Team Base Hours", val: formatHours(kpis.baseSum), cls: "text-slate-900" },
+          { label: "Weighted PO", val: formatHours(kpis.weightedSum), cls: "text-brand" },
+          { label: "Low PO Alerts", val: String(kpis.lowPoCount), cls: kpis.lowPoCount > 0 ? "text-rose-600" : "text-emerald-700" },
+          { label: "Approver Cutoff", val: kpis.cutoff, cls: "text-slate-800 font-mono text-base" }
+        ].map((m) => (
+          <div key={m.label} className="rounded-2xl border border-slate-200/90 bg-white px-4 py-3 shadow-2xs">
+            <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">{m.label}</div>
+            <div className={`tabular-nums mt-1 text-xl font-bold ${m.cls}`}>{m.val}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Table Workspace with Integrated Filter & Batch Header */}
+      <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={orgUnitId}
+              onChange={(e) => setOrgUnitId(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              <option value="ALL">All Teams</option>
+              {bootstrap.orgUnits.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex rounded-xl bg-slate-100 p-0.5 text-xs font-semibold">
+              {(["ALL", "TO_VALIDATE", "APPROVED"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setStatusFilter(s)}
+                  className={`rounded-lg px-2.5 py-1 transition ${statusFilter === s ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"}`}
+                >
+                  {s === "ALL" ? "All" : s === "TO_VALIDATE" ? "To Validate" : "Approved"}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter consultant or note..."
+                className="w-48 rounded-xl border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs focus:border-slate-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || !hasActionableSelected}
+              onClick={() => handleBatchApprove(selectedRows)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-35"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" /> Approve ({selectedRows.filter((r) => r.status !== "APPROVED").length})
+            </button>
+            <button
+              type="button"
+              disabled={busy || !hasActionableSelected}
+              onClick={() => {
+                setRejectTargets(selectedRows.filter((r) => r.status !== "APPROVED"));
+                setRejectModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-35"
+            >
+              <XCircle className="h-3.5 w-3.5" /> Send Back
+            </button>
+            {bootstrap.systemParameters.allowApproverUnapprove && hasApprovedSelected && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleBatchUnapprove}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Unapprove
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+            <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
               <tr>
-                <th className="w-9 px-3 py-2.5 text-center">
-                  <input
-                    type="checkbox"
-                    checked={rows.length > 0 && selectedIds.size === rows.length}
-                    onChange={toggleAll}
-                    className="rounded border-slate-300 accent-[#025DA4]"
-                  />
+                <th className="w-10 px-4 py-2.5 text-center">
+                  <input type="checkbox" checked={rows.length > 0 && selectedIds.size === rows.length} onChange={toggleAll} className="rounded" />
                 </th>
                 <th className="px-3 py-2.5 font-semibold">Consultant</th>
                 <th className="px-3 py-2.5 font-semibold">Team</th>
-                <th className="px-3 py-2.5 font-semibold">Period</th>
-                <th className="px-2.5 py-2.5 text-right font-semibold">Total</th>
+                <th className="px-2.5 py-2.5 text-right font-semibold">Raw</th>
                 <th className="px-2.5 py-2.5 text-right font-semibold">Weighted</th>
-                <th className="px-2.5 py-2.5 text-right font-semibold">PO Rem.</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[11px]">STD</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[11px]">SAT</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[11px]">SUN</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[11px]">NGT</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[11px]">ONC</th>
+                <th className="px-2.5 py-2.5 text-right font-semibold">PO Left</th>
+                <th className="px-2 py-2.5 text-right font-mono text-[10px]">STD</th>
+                <th className="px-2 py-2.5 text-right font-mono text-[10px]">SAT</th>
+                <th className="px-2 py-2.5 text-right font-mono text-[10px]">NGT</th>
+                <th className="px-2 py-2.5 text-right font-mono text-[10px]">ONC</th>
                 <th className="px-3 py-2.5 font-semibold">Status</th>
-                <th className="px-3 py-2.5 text-right font-semibold">Actions</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Inspect</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={14} className="px-4 py-10 text-center text-sm text-slate-500">
-                    No submitted timesheets for {formatPeriodLabel(periodYm)}. Try switching to <strong>November 2026</strong> to see the full Approval & Dual-Snapshot demo!
+                  <td colSpan={12} className="px-5 py-12 text-center text-sm text-slate-500">
+                    No submitted timesheets for {formatPeriodLabel(periodYm)}. Switch to <strong>November 2026</strong> to explore the Approval &amp; Dual-Snapshot Audit Diff demo.
                   </td>
                 </tr>
               ) : (
                 rows.map((r) => {
-                  const lowPo =
-                    r.poRemaining !== null && r.poRemaining < bootstrap.systemParameters.lowPoWarnHours;
+                  const lowPo = r.poRemaining !== null && r.poRemaining < bootstrap.systemParameters.lowPoWarnHours;
                   const exceeded = r.poRemaining !== null && r.poRemaining < 0;
-
                   return (
-                    <tr key={r.headerId} className="hover:bg-slate-50/80">
-                      <td className="px-3 py-2.5 text-center">
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(r.headerId)}
-                          onChange={() => toggleSelect(r.headerId)}
-                          className="rounded border-slate-300 accent-[#025DA4]"
-                        />
+                    <tr key={r.headerId} className="group hover:bg-slate-50/80">
+                      <td className="px-4 py-3 text-center">
+                        <input type="checkbox" checked={selectedIds.has(r.headerId)} onChange={() => toggleSelect(r.headerId)} className="rounded" />
                       </td>
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-3">
                         <div className="font-semibold text-slate-900">{r.employeeName}</div>
-                        <div className="font-mono text-[11px] text-slate-500">{r.externalEmpId}</div>
+                        <div className="font-mono text-[11px] text-slate-400">{r.externalEmpId}</div>
                         {r.lastComment && (
-                          <div className="mt-0.5 max-w-[240px] truncate text-[11px] text-amber-700" title={r.lastComment}>
-                            Note: {r.lastComment}
+                          <div className="mt-0.5 max-w-[260px] truncate text-[11px] text-amber-700" title={r.lastComment}>
+                            {r.lastComment}
                           </div>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-slate-600">{r.orgUnitName}</td>
-                      <td className="px-3 py-2.5 text-slate-600">{formatShortPeriod(r.periodYm)}</td>
-                      <td className="tabular-nums px-2.5 py-2.5 text-right font-semibold text-slate-900">
-                        {r.baseHours.toFixed(1)}
-                      </td>
-                      <td className="tabular-nums px-2.5 py-2.5 text-right font-semibold text-[#025DA4]">
-                        {r.weightedHours.toFixed(1)}
-                      </td>
-                      <td className="tabular-nums px-2.5 py-2.5 text-right">
+                      <td className="px-3 py-3 text-slate-600">{r.orgUnitName}</td>
+                      <td className="tabular-nums px-2.5 py-3 text-right font-semibold text-slate-800">{r.baseHours.toFixed(1)}</td>
+                      <td className="text-brand tabular-nums px-2.5 py-3 text-right font-semibold">{r.weightedHours.toFixed(1)}</td>
+                      <td className="tabular-nums px-2.5 py-3 text-right">
                         {r.poRemaining !== null ? (
                           <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-                              exceeded
-                                ? "bg-rose-100 text-rose-700"
-                                : lowPo
-                                  ? "bg-amber-100 text-amber-800"
-                                  : "bg-emerald-50 text-emerald-700"
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              exceeded ? "bg-rose-100 text-rose-700" : lowPo ? "bg-amber-100 text-amber-800" : "bg-emerald-50 text-emerald-700"
                             }`}
                           >
                             {(lowPo || exceeded) && <AlertTriangle className="h-3 w-3" />}
@@ -417,44 +376,43 @@ export function ApprovalsView({
                           "-"
                         )}
                       </td>
-                      {(["STD", "SAT", "SUN", "NGT", "ONC"] as const).map((code) => (
+                      {(["STD", "SAT", "NGT", "ONC"] as const).map((code) => (
                         <td
                           key={code}
-                          className={`tabular-nums px-2 py-2.5 text-right ${
-                            (r.serviceTotals[code] ?? 0) > 0 ? "font-semibold text-slate-800" : "text-slate-300"
+                          className={`tabular-nums px-2 py-3 text-right ${
+                            (r.serviceTotals[code] ?? 0) > 0 ? "font-semibold text-slate-700" : "text-slate-300"
                           }`}
                         >
-                          {(r.serviceTotals[code] ?? 0) > 0 ? r.serviceTotals[code].toFixed(0) : "-"}
+                          {(r.serviceTotals[code] ?? 0) > 0 ? r.serviceTotals[code].toFixed(0) : "·"}
                         </td>
                       ))}
-                      <td className="px-3 py-2.5">
+                      <td className="px-3 py-3">
                         <StatusBadge status={r.status} editedByApprover={r.editedByApprover} />
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
                           {(r.status === "RELEASED" || r.status === "CORRECTION_REQ") && (
                             <button
                               type="button"
                               onClick={() => onOpenApproverEdit(r.userId, r.periodYm)}
-                              className="inline-flex items-center gap-1 rounded-md border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-semibold text-purple-800 hover:bg-purple-100"
-                              title="Edit in Approver Edit Mode (preserves immutable consultant snapshot)"
+                              className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-50"
+                              title="Edit in Approver Edit Mode"
                             >
-                              <Edit3 className="h-3 w-3" /> Edit
+                              <Edit3 className="h-3.5 w-3.5" />
                             </button>
                           )}
                           <button
                             type="button"
-                            onClick={() => openInspect(r)}
-                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                            onClick={() => openInspect(r, r.editedByApprover ? "DIFF" : "MATRIX")}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
                               r.editedByApprover
-                                ? "border-purple-300 bg-white text-purple-800 hover:bg-purple-50"
-                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                                ? "bg-purple-50 text-purple-800 hover:bg-purple-100"
+                                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                             }`}
-                            title="Inspect 31-day matrix & Audit Diff"
                           >
                             {r.editedByApprover ? (
                               <>
-                                <GitCompareArrows className="h-3 w-3" /> Diff
+                                <GitCompareArrows className="h-3 w-3" /> Audit Diff
                               </>
                             ) : (
                               <>
@@ -473,10 +431,12 @@ export function ApprovalsView({
         </div>
       </div>
 
-      {/* Inspection Modal */}
+      {/* Slide-Over Inspection & Dual-Snapshot Drawer */}
       <InspectionModal
         open={inspectDetail !== null}
+        initialTab={inspectInitialTab}
         detail={inspectDetail}
+        tenant={bootstrap.tenant}
         user={inspectUser}
         orgUnit={inspectOrg}
         costObjects={bootstrap.costObjects}
@@ -513,30 +473,22 @@ export function ApprovalsView({
         }
       />
 
-      {/* Mandatory Comment Reject Modal */}
+      {/* Reject Modal */}
       {rejectModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Send Back to Consultant ({rejectTargets.length} selected)
-            </h3>
-            <p className="mt-1 text-xs text-slate-500">
-              A clear rejection reason is mandatory (Rule R7). The working copy will be copied back to the consultant's Draft so they never lose their entered hours.
-            </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <h3 className="text-sm font-semibold text-slate-900">Send Back ({rejectTargets.length} selected)</h3>
+            <p className="mt-1 text-xs text-slate-500">Mandatory comment (Rule R7). Working hours are copied back to Draft so nothing is lost.</p>
             <textarea
               rows={3}
               autoFocus
               value={rejectComment}
               onChange={(e) => setRejectComment(e.target.value)}
-              placeholder="Explain what needs to be adjusted..."
-              className="mt-3 w-full rounded-lg border border-slate-300 p-2.5 text-xs focus:border-rose-500 focus:outline-none"
+              placeholder="Explain what needs to be corrected..."
+              className="mt-3 w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-rose-400 focus:outline-none"
             />
             <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRejectModalOpen(false)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700"
-              >
+              <button type="button" onClick={() => setRejectModalOpen(false)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium">
                 Cancel
               </button>
               <button

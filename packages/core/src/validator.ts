@@ -47,7 +47,7 @@ function pushIssue(
 }
 
 function isValidCostObjectPattern(co: CostObject): boolean {
-  if (co.objectType === "PROJECT_TASK") {
+  if (co.objectType === "PROJECT_TASK" || co.objectType === "CLIENT_ENGAGEMENT") {
     return Boolean(co.code.trim() && co.subCode.trim());
   }
   if (co.objectType === "COST_CENTRE_ORDER") {

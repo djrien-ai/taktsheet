@@ -1,9 +1,18 @@
 @import "tailwindcss";
 
+:root {
+  --brand-primary: #025da4;
+  --brand-soft: color-mix(in srgb, var(--brand-primary) 10%, white);
+  --brand-soft-border: color-mix(in srgb, var(--brand-primary) 26%, white);
+  --brand-hover: color-mix(in srgb, var(--brand-primary) 86%, black);
+}
+
 @layer base {
   body {
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    background-color: #f8fafc;
+    color: #0f172a;
   }
 
   .tabular-nums {
@@ -11,7 +20,23 @@
   }
 }
 
-/* Remove number input spinners for clean spreadsheet-grid feel */
+.btn-brand {
+  background-color: var(--brand-primary);
+  color: #ffffff;
+}
+.btn-brand:hover:not(:disabled) {
+  background-color: var(--brand-hover);
+}
+.text-brand {
+  color: var(--brand-primary);
+}
+.bg-brand-soft {
+  background-color: var(--brand-soft);
+}
+.border-brand-soft {
+  border-color: var(--brand-soft-border);
+}
+
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;

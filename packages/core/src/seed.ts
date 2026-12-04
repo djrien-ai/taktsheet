@@ -29,6 +29,40 @@ export interface SeedDataset {
   systemParameters: SystemParameters;
   auditEvents: AuditEvent[];
   exportBatches: ExportBatch[];
+  licenseKey: string | null;
+}
+
+export function createStarterServiceCodes(tenantId: string): ServiceCode[] {
+  return [
+    { id: "sc-std", tenantId, code: "STD", label: "Standard Weekday", poWeight: 1.0, sortOrder: 1, active: true },
+    { id: "sc-sat", tenantId, code: "SAT", label: "Saturday Overtime", poWeight: 1.5, sortOrder: 2, active: true },
+    { id: "sc-sun", tenantId, code: "SUN", label: "Sunday / Public Holiday", poWeight: 2.0, sortOrder: 3, active: true },
+    { id: "sc-ngt", tenantId, code: "NGT", label: "Night Shift", poWeight: 1.5, sortOrder: 4, active: true },
+    { id: "sc-onc", tenantId, code: "ONC", label: "On-Call Stand-by", poWeight: 0.0, sortOrder: 5, active: true }
+  ];
+}
+
+export function createDefaultSystemParameters(actorId = "system"): SystemParameters {
+  return {
+    allowApproverUnapprove: true,
+    allowAdminSuperApprove: false,
+    lowPoWarnHours: 24,
+    maxDailyHours: 24,
+    noPoPolicy: "WARN_NO_PO",
+    ruleModes: {
+      R1: "ERROR",
+      R2: "ERROR",
+      R3: "ERROR",
+      R4: "ERROR",
+      R5: "WARNING",
+      R6: "ERROR",
+      R7: "ERROR",
+      R8: "ERROR",
+      R9: "ERROR"
+    },
+    updatedBy: actorId,
+    updatedAt: new Date().toISOString()
+  };
 }
 
 export function createSeedDataset(): SeedDataset {
@@ -38,7 +72,13 @@ export function createSeedDataset(): SeedDataset {
     id: DEFAULT_TENANT_ID,
     name: "Northstar Engineering Group",
     defaultLocale: "EN",
-    holidayCountry: "BE"
+    holidayCountry: "BE",
+    branding: {
+      logoDataUrl: null,
+      primaryColor: "#025DA4",
+      sidebarStyle: "DARK",
+      objectTerminology: "PROJECT_TASK"
+    }
   };
 
   const orgUnits: OrgUnit[] = [
@@ -52,7 +92,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-cons-1",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "EXT-1001",
-      email: "elena.vermeulen@demo.taktsheet.dev",
+      email: "elena.vermeulen@northstar.example",
       fullName: "Elena Vermeulen",
       roles: ["CONSULTANT"],
       orgUnitId: "org-plat",
@@ -62,7 +102,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-cons-2",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "EXT-1002",
-      email: "lucas.peeters@demo.taktsheet.dev",
+      email: "lucas.peeters@northstar.example",
       fullName: "Lucas Peeters",
       roles: ["CONSULTANT"],
       orgUnitId: "org-plat",
@@ -72,7 +112,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-cons-3",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "EXT-1003",
-      email: "sophie.laurent@demo.taktsheet.dev",
+      email: "sophie.laurent@northstar.example",
       fullName: "Sophie Laurent",
       roles: ["CONSULTANT"],
       orgUnitId: "org-data",
@@ -82,7 +122,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-cons-4",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "EXT-1004",
-      email: "thomas.de.vries@demo.taktsheet.dev",
+      email: "thomas.de.vries@northstar.example",
       fullName: "Thomas De Vries",
       roles: ["CONSULTANT"],
       orgUnitId: "org-data",
@@ -92,7 +132,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-cons-5",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "EXT-1005",
-      email: "amira.benali@demo.taktsheet.dev",
+      email: "amira.benali@northstar.example",
       fullName: "Amira Benali",
       roles: ["CONSULTANT"],
       orgUnitId: "org-cloud",
@@ -102,7 +142,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-cons-6",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "EXT-1006",
-      email: "jonas.maes@demo.taktsheet.dev",
+      email: "jonas.maes@northstar.example",
       fullName: "Jonas Maes",
       roles: ["CONSULTANT"],
       orgUnitId: "org-cloud",
@@ -112,7 +152,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-lead-1",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "MGR-2001",
-      email: "marc.willems@demo.taktsheet.dev",
+      email: "marc.willems@northstar.example",
       fullName: "Marc Willems",
       roles: ["CONSULTANT", "APPROVER"],
       orgUnitId: "org-plat",
@@ -122,7 +162,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-lead-2",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "MGR-2002",
-      email: "claire.dubois@demo.taktsheet.dev",
+      email: "claire.dubois@northstar.example",
       fullName: "Claire Dubois",
       roles: ["CONSULTANT", "APPROVER"],
       orgUnitId: "org-data",
@@ -132,7 +172,7 @@ export function createSeedDataset(): SeedDataset {
       id: "u-admin-1",
       tenantId: DEFAULT_TENANT_ID,
       externalEmpId: "FIN-9001",
-      email: "finops.admin@demo.taktsheet.dev",
+      email: "nadia.vandamme@northstar.example",
       fullName: "Nadia Van Damme",
       roles: ["CONSULTANT", "APPROVER", "ADMIN"],
       orgUnitId: "org-data",
@@ -146,8 +186,8 @@ export function createSeedDataset(): SeedDataset {
       tenantId: DEFAULT_TENANT_ID,
       objectType: "PROJECT_TASK",
       code: "PRJ-4200",
-      subCode: "TASK-01",
-      label: "Core ERP Modernization - Architecture",
+      subCode: "ARCH",
+      label: "Core Platform Modernization - Architecture",
       orgUnitId: "org-plat",
       status: "ACTIVE",
       validFrom: "2026-01-01",
@@ -158,8 +198,8 @@ export function createSeedDataset(): SeedDataset {
       tenantId: DEFAULT_TENANT_ID,
       objectType: "PROJECT_TASK",
       code: "PRJ-4200",
-      subCode: "TASK-02",
-      label: "Core ERP Modernization - API Migration",
+      subCode: "API",
+      label: "Core Platform Modernization - API Migration",
       orgUnitId: "org-plat",
       status: "ACTIVE",
       validFrom: "2026-01-01",
@@ -168,9 +208,9 @@ export function createSeedDataset(): SeedDataset {
     {
       id: "co-3",
       tenantId: DEFAULT_TENANT_ID,
-      objectType: "PROJECT_TASK",
-      code: "PRJ-5100",
-      subCode: "FIN-01",
+      objectType: "CLIENT_ENGAGEMENT",
+      code: "CLI-5100",
+      subCode: "FINOPS",
       label: "Cloud FinOps Lakehouse Rollout",
       orgUnitId: "org-data",
       status: "ACTIVE",
@@ -182,7 +222,7 @@ export function createSeedDataset(): SeedDataset {
       tenantId: DEFAULT_TENANT_ID,
       objectType: "COST_CENTRE_ORDER",
       code: "CC-7010",
-      subCode: "ORD-882",
+      subCode: "SRE-01",
       label: "24/7 Production SRE Operations",
       orgUnitId: "org-cloud",
       status: "ACTIVE",
@@ -206,7 +246,7 @@ export function createSeedDataset(): SeedDataset {
       tenantId: DEFAULT_TENANT_ID,
       objectType: "PROJECT_TASK",
       code: "PRJ-1999",
-      subCode: "LEG-99",
+      subCode: "LEG",
       label: "Decommissioned Legacy Portal (Closed)",
       orgUnitId: "org-plat",
       status: "CLOSED",
@@ -215,15 +255,8 @@ export function createSeedDataset(): SeedDataset {
     }
   ];
 
-  const serviceCodes: ServiceCode[] = [
-    { id: "sc-std", tenantId: DEFAULT_TENANT_ID, code: "STD", label: "Standard Weekday", poWeight: 1.0, sortOrder: 1, active: true },
-    { id: "sc-sat", tenantId: DEFAULT_TENANT_ID, code: "SAT", label: "Saturday Overtime", poWeight: 1.5, sortOrder: 2, active: true },
-    { id: "sc-sun", tenantId: DEFAULT_TENANT_ID, code: "SUN", label: "Sunday / Public Holiday", poWeight: 2.0, sortOrder: 3, active: true },
-    { id: "sc-ngt", tenantId: DEFAULT_TENANT_ID, code: "NGT", label: "Night Shift", poWeight: 1.5, sortOrder: 4, active: true },
-    { id: "sc-onc", tenantId: DEFAULT_TENANT_ID, code: "ONC", label: "On-Call Stand-by", poWeight: 0.0, sortOrder: 5, active: true }
-  ];
+  const serviceCodes = createStarterServiceCodes(DEFAULT_TENANT_ID);
 
-  // Generate 2026 period cutoffs (keep Nov & Dec 2026 open with generous future dates for interactive demo!)
   const periodCutoffs: PeriodCutoff[] = [];
   for (let m = 1; m <= 12; m++) {
     const ym = `2026${String(m).padStart(2, "0")}`;
@@ -238,28 +271,29 @@ export function createSeedDataset(): SeedDataset {
     });
   }
 
+  // Vendor-neutral PO numbers + realistic healthy/warning balance across November & December
   const poBudgets: PoBudget[] = [
     // December 2026
-    { id: "po-1-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-1", periodYm: "202612", poNumber: "PO-45001928", poItem: "00010", allocatedHours: 176, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-2-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-2", periodYm: "202612", poNumber: "PO-45001929", poItem: "00010", allocatedHours: 168, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-3-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-3", periodYm: "202612", poNumber: "PO-45001930", poItem: "00020", allocatedHours: 160, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-4-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-4", periodYm: "202612", poNumber: "PO-45001931", poItem: "00010", allocatedHours: 140, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-5-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-5", periodYm: "202612", poNumber: "PO-45001932", poItem: "00010", allocatedHours: 184, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-6-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-6", periodYm: "202612", poNumber: "PO-45001933", poItem: "00010", allocatedHours: 120, updatedBy: "u-admin-1", updatedAt: nowIso },
-    // November 2026
-    { id: "po-1-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-1", periodYm: "202611", poNumber: "PO-45001928", poItem: "00010", allocatedHours: 168, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-2-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-2", periodYm: "202611", poNumber: "PO-45001929", poItem: "00010", allocatedHours: 170, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-3-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-3", periodYm: "202611", poNumber: "PO-45001930", poItem: "00020", allocatedHours: 160, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-4-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-4", periodYm: "202611", poNumber: "PO-45001931", poItem: "00010", allocatedHours: 152, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-5-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-5", periodYm: "202611", poNumber: "PO-45001932", poItem: "00010", allocatedHours: 176, updatedBy: "u-admin-1", updatedAt: nowIso },
-    { id: "po-6-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-6", periodYm: "202611", poNumber: "PO-45001933", poItem: "00010", allocatedHours: 136, updatedBy: "u-admin-1", updatedAt: nowIso }
+    { id: "po-1-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-1", periodYm: "202612", poNumber: "PO-2026-101", poItem: "L1", allocatedHours: 176, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-2-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-2", periodYm: "202612", poNumber: "PO-2026-102", poItem: "L1", allocatedHours: 184, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-3-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-3", periodYm: "202612", poNumber: "PO-2026-103", poItem: "L2", allocatedHours: 168, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-4-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-4", periodYm: "202612", poNumber: "PO-2026-104", poItem: "L1", allocatedHours: 160, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-5-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-5", periodYm: "202612", poNumber: "PO-2026-105", poItem: "L1", allocatedHours: 192, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-6-dec", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-6", periodYm: "202612", poNumber: "PO-2026-106", poItem: "L1", allocatedHours: 144, updatedBy: "u-admin-1", updatedAt: nowIso },
+    // November 2026 (2 low PO alerts: Lucas 4h left, Sophie 0h left; 4 healthy green!)
+    { id: "po-1-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-1", periodYm: "202611", poNumber: "PO-2026-101", poItem: "L1", allocatedHours: 200, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-2-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-2", periodYm: "202611", poNumber: "PO-2026-102", poItem: "L1", allocatedHours: 170, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-3-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-3", periodYm: "202611", poNumber: "PO-2026-103", poItem: "L2", allocatedHours: 160, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-4-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-4", periodYm: "202611", poNumber: "PO-2026-104", poItem: "L1", allocatedHours: 192, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-5-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-5", periodYm: "202611", poNumber: "PO-2026-105", poItem: "L1", allocatedHours: 210, updatedBy: "u-admin-1", updatedAt: nowIso },
+    { id: "po-6-nov", tenantId: DEFAULT_TENANT_ID, userId: "u-cons-6", periodYm: "202611", poNumber: "PO-2026-106", poItem: "L1", allocatedHours: 176, updatedBy: "u-admin-1", updatedAt: nowIso }
   ];
 
   const headers: TimesheetHeader[] = [];
   const lines: TimesheetLine[] = [];
 
-  const novWorkingDays = getWorkingDaysInMonth("202611", "BE"); // 20 working days (Nov 11 is Armistice)
-  const decWorkingDays = getWorkingDaysInMonth("202612", "BE"); // 22 working days (Dec 25 is Christmas)
+  const novWorkingDays = getWorkingDaysInMonth("202611", "BE");
+  const decWorkingDays = getWorkingDaysInMonth("202612", "BE");
 
   let lineSeq = 1;
   const pushLine = (
@@ -281,7 +315,7 @@ export function createSeedDataset(): SeedDataset {
     });
   };
 
-  // 1. Elena Vermeulen - December 2026 (DRAFT - active Consultant screen! 1st week filled + some week 2 so user sees live KPI immediately)
+  // 1. Elena - Dec 2026 (DRAFT)
   const hElenaDec = "ts-u-cons-1-202612";
   headers.push({
     id: hElenaDec,
@@ -301,10 +335,9 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hElenaDec, "DRAFT", d, "co-1", "STD", 6);
     pushLine(hElenaDec, "DRAFT", d, "co-2", "STD", 2);
   }
-  // Add 4h Saturday overtime on Dec 5 (1.5x = 6 weighted PO hours!)
   pushLine(hElenaDec, "DRAFT", "2026-12-05", "co-2", "SAT", 4);
 
-  // 2. Elena Vermeulen - November 2026 (APPROVED, already exported in Batch 1 so Net-Delta demo works!)
+  // 2. Elena - Nov 2026 (APPROVED, exported in Batch 1)
   const hElenaNov = "ts-u-cons-1-202611";
   headers.push({
     id: hElenaNov,
@@ -329,7 +362,7 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hElenaNov, "WORKING_APPROVED", d, "co-2", "STD", 2);
   }
 
-  // 3. Lucas Peeters - November 2026 (RELEASED + EDITED BY APPROVER -> instant Dual-Snapshot Audit Diff showcase!)
+  // 3. Lucas - Nov 2026 (RELEASED + Dual-Snapshot Audit Diff showcase)
   const hLucasNov = "ts-u-cons-2-202611";
   headers.push({
     id: hLucasNov,
@@ -350,11 +383,10 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hLucasNov, "SUBMITTED_SNAPSHOT", d, "co-2", "STD", 8);
     pushLine(hLucasNov, "WORKING_APPROVED", d, "co-2", "STD", 8);
   }
-  // Lucas originally booked Saturday Nov 14 as STD (4h); Approver corrected WORKING_APPROVED to SAT (4h = 6 weighted)
   pushLine(hLucasNov, "SUBMITTED_SNAPSHOT", "2026-11-14", "co-2", "STD", 4);
   pushLine(hLucasNov, "WORKING_APPROVED", "2026-11-14", "co-2", "SAT", 4);
 
-  // 4. Sophie Laurent - November 2026 (RELEASED - Low PO balance warning!)
+  // 4. Sophie - Nov 2026 (RELEASED - 0h PO left)
   const hSophieNov = "ts-u-cons-3-202611";
   headers.push({
     id: hSophieNov,
@@ -376,7 +408,7 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hSophieNov, "WORKING_APPROVED", d, "co-3", "STD", 8);
   }
 
-  // 5. Thomas De Vries - November 2026 (CORRECTION_REQ - consultant asked for correction!)
+  // 5. Thomas - Nov 2026 (CORRECTION_REQ)
   const hThomasNov = "ts-u-cons-4-202611";
   headers.push({
     id: hThomasNov,
@@ -398,7 +430,7 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hThomasNov, "WORKING_APPROVED", d, "co-3", "STD", 8);
   }
 
-  // 6. Amira Benali - November 2026 (RELEASED - includes Night shift 1.5x and On-Call 0.0x!)
+  // 6. Amira - Nov 2026 (RELEASED - NGT + ONC)
   const hAmiraNov = "ts-u-cons-5-202611";
   headers.push({
     id: hAmiraNov,
@@ -424,7 +456,7 @@ export function createSeedDataset(): SeedDataset {
   pushLine(hAmiraNov, "SUBMITTED_SNAPSHOT", "2026-11-21", "co-4", "ONC", 8);
   pushLine(hAmiraNov, "WORKING_APPROVED", "2026-11-21", "co-4", "ONC", 8);
 
-  // 7. Jonas Maes - November 2026 (APPROVED, not yet exported -> ready in Export Center!)
+  // 7. Jonas - Nov 2026 (APPROVED, awaiting Net-Delta Export)
   const hJonasNov = "ts-u-cons-6-202611";
   headers.push({
     id: hJonasNov,
@@ -446,7 +478,6 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hJonasNov, "WORKING_APPROVED", d, "co-4", "STD", 8);
   }
 
-  // Export Batch 1 already exported Elena's Nov 2026 approved hours (120h co-1 + 40h co-2)
   const exportBatches: ExportBatch[] = [
     {
       id: "EXP-202611-001",
@@ -464,7 +495,7 @@ export function createSeedDataset(): SeedDataset {
           employeeName: "Elena Vermeulen",
           periodYm: "202611",
           costObjectId: "co-1",
-          costObjectCode: "PRJ-4200/TASK-01",
+          costObjectCode: "PRJ-4200/ARCH",
           serviceCode: "STD",
           hours: 120,
           weightedHours: 120,
@@ -476,7 +507,7 @@ export function createSeedDataset(): SeedDataset {
           employeeName: "Elena Vermeulen",
           periodYm: "202611",
           costObjectId: "co-2",
-          costObjectCode: "PRJ-4200/TASK-02",
+          costObjectCode: "PRJ-4200/API",
           serviceCode: "STD",
           hours: 40,
           weightedHours: 40,
@@ -486,26 +517,8 @@ export function createSeedDataset(): SeedDataset {
     }
   ];
 
-  const systemParameters: SystemParameters = {
-    allowApproverUnapprove: true,
-    allowAdminSuperApprove: false,
-    lowPoWarnHours: 24,
-    maxDailyHours: 24,
-    noPoPolicy: "WARN_NO_PO",
-    ruleModes: {
-      R1: "ERROR",
-      R2: "ERROR",
-      R3: "ERROR",
-      R4: "ERROR",
-      R5: "WARNING",
-      R6: "ERROR",
-      R7: "ERROR",
-      R8: "ERROR",
-      R9: "ERROR"
-    },
-    updatedBy: "u-admin-1",
-    updatedAt: nowIso
-  };
+  const systemParameters = createDefaultSystemParameters("u-admin-1");
+  systemParameters.updatedAt = nowIso;
 
   const auditEvents: AuditEvent[] = [
     {
@@ -516,7 +529,7 @@ export function createSeedDataset(): SeedDataset {
       action: "APPROVED",
       actorId: "u-lead-1",
       actorName: "Marc Willems",
-      reason: "November hours verified against PO-45001928.",
+      reason: "November hours verified against PO-2026-101.",
       payloadJson: JSON.stringify({ periodYm: "202611", weightedHours: 160 }),
       createdAt: "2026-12-02T09:15:00.000Z"
     },
@@ -558,6 +571,7 @@ export function createSeedDataset(): SeedDataset {
     lines,
     systemParameters,
     auditEvents,
-    exportBatches
+    exportBatches,
+    licenseKey: null
   };
 }
