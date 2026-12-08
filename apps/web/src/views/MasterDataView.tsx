@@ -260,6 +260,9 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
                     setUEmpId("");
                     setUName("");
                     setUEmail("");
+                    setUOrgId(bootstrap.orgUnits[0]?.id ?? "");
+                    setURoles(["CONSULTANT"]);
+                    setUActive(true);
                     setUPassword("");
                   }}
                   className="text-xs text-slate-500 hover:text-slate-900"
@@ -357,7 +360,7 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>
@@ -426,7 +429,23 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
       {tab === "TEAMS" && (
         <div className="grid gap-5 lg:grid-cols-12">
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4">
-            <h2 className="text-sm font-semibold text-slate-900">{editOrgId ? "Edit Team" : "Add Team / Org Unit"}</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">{editOrgId ? "Edit Team" : "Add Team / Org Unit"}</h2>
+              {editOrgId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditOrgId("");
+                    setOCode("");
+                    setOName("");
+                    setOMgrId(bootstrap.users[0]?.id ?? "");
+                  }}
+                  className="text-xs text-slate-500 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className="font-medium text-slate-600">Team Code</label>
@@ -471,7 +490,7 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>
@@ -503,8 +522,13 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
                         </button>
                         <button
                           type="button"
+                          aria-label={`Delete team ${o.name}`}
                           disabled={bootstrap.orgUnits.length <= 1}
-                          onClick={() => handleDeleteOrg(o.id)}
+                          onClick={() => {
+                            if (window.confirm(`Delete team "${o.name}" (${o.code})?`)) {
+                              void handleDeleteOrg(o.id);
+                            }
+                          }}
                           className="rounded-lg border border-rose-200 p-1 text-rose-600 hover:bg-rose-50 disabled:opacity-30"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -523,9 +547,28 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
       {tab === "OBJECTS" && (
         <div className="grid gap-5 lg:grid-cols-12">
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4">
-            <h2 className="text-sm font-semibold text-slate-900">
-              {editCoId ? "Edit Booking Object" : "Add Booking Object"}
-            </h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">
+                {editCoId ? "Edit Booking Object" : "Add Booking Object"}
+              </h2>
+              {editCoId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditCoId("");
+                    setCoType("PROJECT_TASK");
+                    setCoCode("");
+                    setCoSub("");
+                    setCoLabel("");
+                    setCoOrgId(bootstrap.orgUnits[0]?.id ?? "");
+                    setCoStatus("ACTIVE");
+                  }}
+                  className="text-xs text-slate-500 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className="font-medium text-slate-600">Object Type</label>
@@ -607,7 +650,7 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>
@@ -668,9 +711,26 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
       {tab === "TARIFFS" && (
         <div className="grid gap-5 lg:grid-cols-12">
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4">
-            <h2 className="text-sm font-semibold text-slate-900">
-              {editScId ? "Edit Tariff Code" : "Add Tariff / Service Code"}
-            </h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-900">
+                {editScId ? "Edit Tariff Code" : "Add Tariff / Service Code"}
+              </h2>
+              {editScId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditScId("");
+                    setScCode("");
+                    setScLabel("");
+                    setScWeight("1.0");
+                    setScActive(true);
+                  }}
+                  className="text-xs text-slate-500 hover:text-slate-900"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
             <div className="space-y-2.5 text-xs">
               <div>
                 <label className="font-medium text-slate-600">Short Code</label>
@@ -714,7 +774,7 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>

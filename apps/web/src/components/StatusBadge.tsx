@@ -44,6 +44,18 @@ export function formatShortPeriod(periodYm: string): string {
   return d.toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 }
 
+export function formatCorrectionBadge(periodYm: string): string {
+  return `Corr. ${formatShortPeriod(periodYm)}`;
+}
+
+export function formatCorrectionShort(periodYm: string): string {
+  const y = Number(periodYm.slice(0, 4));
+  const m = Number(periodYm.slice(4, 6));
+  const d = new Date(Date.UTC(y, m - 1, 1));
+  const mon = d.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+  return `Corr. ${mon}`;
+}
+
 export function formatHours(h: number): string {
   return Number.isInteger(h) ? `${h} h` : `${h.toFixed(2)} h`;
 }

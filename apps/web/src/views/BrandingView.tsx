@@ -26,6 +26,17 @@ const THEME_PRESETS = [
   { name: "Amber", hex: "#B45309" }
 ];
 
+function contrastRatioAgainstWhite(hex: string): number {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!m) return 21;
+  const toLin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  const lum = 0.2126 * toLin(parseInt(m[1], 16)) + 0.7152 * toLin(parseInt(m[2], 16)) + 0.0722 * toLin(parseInt(m[3], 16));
+  return (1.0 + 0.05) / (lum + 0.05);
+}
+
 export function BrandingView({ adapter, bootstrap, actorId, onRefreshBootstrap, onToast }: Props) {
   const [companyName, setCompanyName] = useState(bootstrap.tenant.name);
   const [country, setCountry] = useState<HolidayCountry>(bootstrap.tenant.holidayCountry);
@@ -198,6 +209,11 @@ export function BrandingView({ adapter, bootstrap, actorId, onRefreshBootstrap, 
                   <span className="font-mono text-[11px]">{primaryColor.toUpperCase()}</span>
                 </label>
               </div>
+              {contrastRatioAgainstWhite(primaryColor) < 4.5 && (
+                <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-900">
+                  Low contrast ({contrastRatioAgainstWhite(primaryColor).toFixed(1)}:1 against white). Pick a darker shade (4.5:1+ recommended) so white button labels stay crisp.
+                </div>
+              )}
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2 pt-1">

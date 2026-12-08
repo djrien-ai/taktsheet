@@ -4,6 +4,7 @@ import {
   calcWeightedHours,
   countWorkingDaysBetween,
   DEFAULT_TENANT_ID,
+  formatCompactHours,
   getDayOfWeekUtc,
   getDaysInMonth,
   getPoHealthStatus,
@@ -12,9 +13,12 @@ import {
   getWorkingDaysInMonth,
   isWeekend,
   isWorkingDay,
+  normalizeCorrectionPeriod,
+  parseDayHoursInput,
   round2,
   shiftPeriodYm,
   validateTimesheet,
+  ValidationFailedError,
   type BootstrapPayload,
   type CostObject,
   type Role,
@@ -26,6 +30,7 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -48,12 +53,19 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CostObjectModal } from "../components/CostObjectModal";
 import { InspectionModal } from "../components/InspectionModal";
-import { formatHours, formatPeriodLabel, formatTimeHm, StatusBadge } from "../components/StatusBadge";
+import {
+  formatCorrectionBadge,
+  formatHours,
+  formatPeriodLabel,
+  formatTimeHm,
+  StatusBadge
+} from "../components/StatusBadge";
 
 interface GridRow {
   rowId: string;
   costObjectId: string;
   serviceCode: string;
+  correctionPeriod?: string | null;
   hoursByDate: Record<string, number>;
 }
 
@@ -75,30 +87,67 @@ interface Props {
 
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-function linesToGridRows(lines: { costObjectId: string; serviceCode: string; workDate: string; hours: number }[]): GridRow[] {
+function linesToGridRows(
+  lines: { costObjectId: string; serviceCode: string; workDate: string; hours: number; correctionPeriod?: string | null }[]
+): GridRow[] {
   const map = new Map<string, GridRow>();
   for (const l of lines) {
-    const key = `${l.costObjectId}|${l.serviceCode}`;
+    const cp = normalizeCorrectionPeriod(l.correctionPeriod);
+    const key = `${l.costObjectId}|${l.serviceCode}|${cp ?? ""}`;
     let row = map.get(key);
     if (!row) {
-      row = { rowId: `r-${map.size + 1}-${key}`, costObjectId: l.costObjectId, serviceCode: l.serviceCode, hoursByDate: {} };
+      row = {
+        rowId: `r-${map.size + 1}-${key}`,
+        costObjectId: l.costObjectId,
+        serviceCode: l.serviceCode,
+        correctionPeriod: cp,
+        hoursByDate: {}
+      };
       map.set(key, row);
     }
     row.hoursByDate[l.workDate] = round2((row.hoursByDate[l.workDate] ?? 0) + l.hours);
   }
-  return [...map.values()];
+  return [...map.values()].sort((a, b) => {
+    if (Boolean(a.correctionPeriod) !== Boolean(b.correctionPeriod)) return a.correctionPeriod ? 1 : -1;
+    return (a.correctionPeriod ?? "").localeCompare(b.correctionPeriod ?? "");
+  });
 }
 
 function gridRowsToLines(rows: GridRow[]): TimesheetLineInput[] {
   const out: TimesheetLineInput[] = [];
   for (const row of rows) {
+    const cp = normalizeCorrectionPeriod(row.correctionPeriod);
     for (const [workDate, hours] of Object.entries(row.hoursByDate)) {
       if (hours !== 0) {
-        out.push({ workDate, costObjectId: row.costObjectId, serviceCode: row.serviceCode, hours: round2(hours) });
+        out.push({
+          workDate,
+          costObjectId: row.costObjectId,
+          serviceCode: row.serviceCode,
+          hours: round2(hours),
+          correctionPeriod: cp
+        });
       }
     }
   }
   return out;
+}
+
+function pruneEmptyCorrectionRows(rows: GridRow[], fallbackCostObjectId: string): GridRow[] {
+  const next = rows.filter((r) => {
+    if (!normalizeCorrectionPeriod(r.correctionPeriod)) return true;
+    const sum = Object.values(r.hoursByDate).reduce((s, h) => s + Math.abs(h), 0);
+    return sum > 0.005;
+  });
+  if (next.length > 0) return next;
+  return [
+    {
+      rowId: `r-init-${Date.now()}`,
+      costObjectId: fallbackCostObjectId,
+      serviceCode: "STD",
+      correctionPeriod: null,
+      hoursByDate: {}
+    }
+  ];
 }
 
 function cloneRows(rows: GridRow[]): GridRow[] {
@@ -134,6 +183,17 @@ export function ConsultantView({
   // Drag-to-fill state
   const [dragFill, setDragFill] = useState<{ rowId: string; value: number; startCol: number; endCol: number } | null>(null);
   const gridContainerRef = useRef<HTMLDivElement>(null);
+
+  // Inline hh:mm / decimal draft text & cell-level validation errors (Feature 1)
+  const [draftCellText, setDraftCellText] = useState<Record<string, string>>({});
+  const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
+  const [activeRowId, setActiveRowId] = useState<string | null>(null);
+  const skipBlurCellRef = useRef<string | null>(null);
+
+  // Prior-month correction row modal (Feature 5)
+  const [priorCorrOpen, setPriorCorrOpen] = useState(false);
+  const [priorCorrYm, setPriorCorrYm] = useState(() => shiftPeriodYm(periodYm, -1));
+  const [priorCorrCopyActive, setPriorCorrCopyActive] = useState(true);
 
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [showIssuesPopover, setShowIssuesPopover] = useState(false);
@@ -189,6 +249,8 @@ export function ConsultantView({
         setRedoStack((r) => [...r, cloneRows(cur)]);
         return previous;
       });
+      setDraftCellText({});
+      setCellErrors({});
       return u.slice(0, -1);
     });
   }, []);
@@ -201,23 +263,30 @@ export function ConsultantView({
         setUndoStack((u) => [...u, cloneRows(cur)]);
         return next;
       });
+      setDraftCellText({});
+      setCellErrors({});
       return r.slice(0, -1);
     });
   }, []);
 
-  // Ctrl+Z / Ctrl+Shift+Z shortcut
+  const resolveEffectiveRowDate = (isoDate: string, cp: string | null): string => {
+    if (!cp) return isoDate;
+    return `${cp.slice(0, 4)}-${cp.slice(4, 6)}-${isoDate.slice(8, 10)}`;
+  };
+
+  // Escape dismiss for Prior-Month Correction & Ask Correction modals
   useEffect(() => {
+    if (!priorCorrOpen && !correctionOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-        if (document.activeElement?.tagName === "TEXTAREA") return;
+      if (e.key === "Escape") {
         e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
+        if (priorCorrOpen) setPriorCorrOpen(false);
+        if (correctionOpen) setCorrectionOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleRedo, handleUndo]);
+  }, [correctionOpen, priorCorrOpen]);
 
   const loadTimesheet = useCallback(async () => {
     setBusy(true);
@@ -225,15 +294,21 @@ export function ConsultantView({
     setShowIssuesPopover(false);
     setUndoStack([]);
     setRedoStack([]);
+    setDraftCellText({});
+    setCellErrors({});
+    setPriorCorrYm(shiftPeriodYm(periodYm, -1));
     try {
       const data = await adapter.getTimesheet(DEFAULT_TENANT_ID, activeUserId, periodYm);
       setDetail(data);
       const mapped = linesToGridRows(data.activeLines);
       if (mapped.length === 0) {
         const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
-        setRows([{ rowId: `r-init-${Date.now()}`, costObjectId: defaultCo, serviceCode: "STD", hoursByDate: {} }]);
+        const initRow: GridRow = { rowId: `r-init-${Date.now()}`, costObjectId: defaultCo, serviceCode: "STD", correctionPeriod: null, hoursByDate: {} };
+        setRows([initRow]);
+        setActiveRowId(initRow.rowId);
       } else {
         setRows(mapped);
+        setActiveRowId(mapped[0].rowId);
       }
       setWeekIdx(0);
     } catch (e) {
@@ -280,8 +355,29 @@ export function ConsultantView({
     });
   }, [actorRole, approverEditMode, bootstrap, detail, flatLines, periodYm]);
 
-  const combinedIssues = issues.length > 0 ? issues : liveIssues;
+  const cellErrorEntries = useMemo(() => Object.entries(cellErrors), [cellErrors]);
+  const hasCellErrors = cellErrorEntries.length > 0;
+
+  const combinedIssues = useMemo(() => {
+    const base = issues.length > 0 ? issues : liveIssues;
+    if (cellErrorEntries.length === 0) return base;
+    const inlineIssues: ValidationIssue[] = cellErrorEntries.map(([cellKey, message]) => {
+      const [, date] = cellKey.split("|");
+      return {
+        rule: "R3",
+        severity: "ERROR",
+        date,
+        message: `${date}: ${message}`
+      };
+    });
+    return [...inlineIssues, ...base];
+  }, [cellErrorEntries, issues, liveIssues]);
   const errorCount = combinedIssues.filter((i) => i.severity === "ERROR").length;
+
+  const priorMonthOptions = useMemo(
+    () => Array.from({ length: 11 }, (_, idx) => shiftPeriodYm(periodYm, -(idx + 1))),
+    [periodYm]
+  );
 
   const visibleDays = useMemo(() => {
     const raw = gridMode === "WEEK" ? (weeks[weekIdx]?.days ?? []) : allDays;
@@ -298,6 +394,19 @@ export function ConsultantView({
     return sums;
   }, [rows]);
 
+  // Bucketed daily totals per (workDate, correctionPeriod ?? "") matching R3 validation buckets
+  const bucketedDailyTotals = useMemo(() => {
+    const sums: Record<string, number> = {};
+    for (const r of rows) {
+      const cp = normalizeCorrectionPeriod(r.correctionPeriod) ?? "";
+      for (const [d, h] of Object.entries(r.hoursByDate)) {
+        const key = `${d}|${cp}`;
+        sums[key] = round2((sums[key] ?? 0) + h);
+      }
+    }
+    return sums;
+  }, [rows]);
+
   const workingDaysFilled = useMemo(
     () => workingDays.filter((d) => (dailyTotals[d] ?? 0) > 0).length,
     [dailyTotals, workingDays]
@@ -309,6 +418,50 @@ export function ConsultantView({
     return (detail.header.status !== "DRAFT" && detail.header.status !== "REOPENED") || Boolean(detail.periodCutoff && !detail.periodCutoff.isOpen);
   }, [approverEditMode, detail]);
 
+  // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcut (scoped to unlocked grid when no modal is open)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isPeriodLocked || vhRowId !== null || inspectOpen || priorCorrOpen || correctionOpen) return;
+      const activeEl = document.activeElement;
+      if (activeEl?.tagName === "TEXTAREA") return;
+      if (activeEl?.tagName === "INPUT" && !activeEl.hasAttribute("data-grid-row")) return;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && key === "y") {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [correctionOpen, handleRedo, handleUndo, inspectOpen, isPeriodLocked, priorCorrOpen, vhRowId]);
+
+  const clearCellsDraftState = useCallback((keysToClear: string[]) => {
+    if (keysToClear.length === 0) return;
+    const keySet = new Set(keysToClear);
+    setDraftCellText((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (keySet.has(k)) changed = true;
+        else next[k] = v;
+      }
+      return changed ? next : prev;
+    });
+    setCellErrors((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (keySet.has(k)) changed = true;
+        else next[k] = v;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
   // Finish drag-to-fill on mouseup
   useEffect(() => {
     if (!dragFill) return;
@@ -317,77 +470,254 @@ export function ConsultantView({
       const maxC = Math.max(dragFill.startCol, dragFill.endCol);
       if (maxC > minC) {
         const targetDays = visibleDays.slice(minC, maxC + 1);
+        const targetRow = rows.find((r) => r.rowId === dragFill.rowId);
+        const cp = normalizeCorrectionPeriod(targetRow?.correctionPeriod);
+        const maxDayInCorr = cp ? getDaysInMonth(cp).length : 31;
+        const filledKeys: string[] = [];
         commitRowsChange((prev) =>
           prev.map((r) => {
             if (r.rowId !== dragFill.rowId) return r;
             const nextH = { ...r.hoursByDate };
             for (const d of targetDays) {
-              if (isWorkingDay(d, bootstrap.tenant.holidayCountry) || d === visibleDays[dragFill.startCol]) {
+              const dayNum = Number(d.slice(8, 10));
+              if (dayNum > maxDayInCorr) continue;
+              const effDate = resolveEffectiveRowDate(d, cp);
+              if (isWorkingDay(effDate, bootstrap.tenant.holidayCountry) || d === visibleDays[dragFill.startCol]) {
                 nextH[d] = dragFill.value;
+                filledKeys.push(`${r.rowId}|${d}`);
               }
             }
             return { ...r, hoursByDate: nextH };
           })
         );
+        clearCellsDraftState(filledKeys);
       }
       setDragFill(null);
     };
     window.addEventListener("mouseup", onUp);
     return () => window.removeEventListener("mouseup", onUp);
-  }, [bootstrap.tenant.holidayCountry, commitRowsChange, dragFill, visibleDays]);
+  }, [bootstrap.tenant.holidayCountry, clearCellsDraftState, commitRowsChange, dragFill, rows, visibleDays]);
 
-  const updateCell = (rowId: string, isoDate: string, rawVal: string) => {
-    const parsed = rawVal.trim() === "" ? 0 : round2(Number(rawVal.replace(",", ".")));
-    if (Number.isNaN(parsed)) return;
-    commitRowsChange((prev) =>
-      prev.map((r) => {
-        if (r.rowId !== rowId) return r;
-        const nextHours = { ...r.hoursByDate };
-        if (parsed === 0) delete nextHours[isoDate];
-        else nextHours[isoDate] = parsed;
-        return { ...r, hoursByDate: nextHours };
-      })
-    );
+  const handleCellChange = (rowId: string, isoDate: string, rawVal: string) => {
+    const cellKey = `${rowId}|${isoDate}`;
+    setDraftCellText((prev) => ({ ...prev, [cellKey]: rawVal }));
+    if (cellErrors[cellKey]) {
+      const check = parseDayHoursInput(rawVal);
+      if (check.ok) {
+        setCellErrors((prev) => {
+          const next = { ...prev };
+          delete next[cellKey];
+          return next;
+        });
+      }
+    }
   };
 
-  const handleCellKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, rIdx: number, cIdx: number) => {
+  const commitCellValue = useCallback(
+    (rowId: string, isoDate: string, explicitRaw?: string): boolean => {
+      const cellKey = `${rowId}|${isoDate}`;
+      const raw = explicitRaw !== undefined ? explicitRaw : draftCellText[cellKey];
+      if (raw === undefined) return true;
+
+      const parsed = parseDayHoursInput(raw);
+      if (!parsed.ok) {
+        setCellErrors((prev) => ({ ...prev, [cellKey]: parsed.error }));
+        return false;
+      }
+
+      setDraftCellText((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+      setCellErrors((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+
+      const currentRow = rows.find((r) => r.rowId === rowId);
+      const currentVal = currentRow?.hoursByDate[isoDate] ?? 0;
+
+      if (Math.abs(parsed.value - currentVal) > 0.001) {
+        commitRowsChange((prev) =>
+          prev.map((r) => {
+            if (r.rowId !== rowId) return r;
+            const nextHours = { ...r.hoursByDate };
+            if (parsed.empty || parsed.value === 0) delete nextHours[isoDate];
+            else nextHours[isoDate] = parsed.value;
+            return { ...r, hoursByDate: nextHours };
+          })
+        );
+      }
+
+      if (parsed.convertedFromHm) {
+        onToast(`${raw.trim()} -> ${parsed.value.toFixed(2)} h`, "info");
+      }
+      return true;
+    },
+    [commitRowsChange, draftCellText, onToast, rows]
+  );
+
+  const handleCellKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    rowId: string,
+    isoDate: string,
+    rIdx: number,
+    cIdx: number
+  ) => {
+    const input = e.currentTarget;
+    const cellKey = `${rowId}|${isoDate}`;
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setDraftCellText((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+      setCellErrors((prev) => {
+        if (!(cellKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+      return;
+    }
+
     let nextR = rIdx;
     let nextC = cIdx;
-    if (e.key === "ArrowRight") nextC = Math.min(visibleDays.length - 1, cIdx + 1);
-    else if (e.key === "ArrowLeft") nextC = Math.max(0, cIdx - 1);
-    else if (e.key === "ArrowDown" || e.key === "Enter") nextR = Math.min(rows.length - 1, rIdx + 1);
-    else if (e.key === "ArrowUp") nextR = Math.max(0, rIdx - 1);
-    else return;
+
+    if (e.key === "ArrowRight") {
+      const atEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
+      const allSelected = input.selectionStart === 0 && input.selectionEnd === input.value.length;
+      if (!atEnd && !allSelected) return;
+      nextC = Math.min(visibleDays.length - 1, cIdx + 1);
+    } else if (e.key === "ArrowLeft") {
+      const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
+      const allSelected = input.selectionStart === 0 && input.selectionEnd === input.value.length;
+      if (!atStart && !allSelected) return;
+      nextC = Math.max(0, cIdx - 1);
+    } else if (e.key === "ArrowDown" || e.key === "Enter") {
+      nextR = Math.min(rows.length - 1, rIdx + 1);
+    } else if (e.key === "ArrowUp") {
+      nextR = Math.max(0, rIdx - 1);
+    } else {
+      return;
+    }
+
+    const ok = commitCellValue(rowId, isoDate, input.value);
+    if (!ok) {
+      e.preventDefault();
+      return;
+    }
+
+    const willBlur = nextR !== rIdx || nextC !== cIdx || e.key === "Enter";
+    if (willBlur) {
+      skipBlurCellRef.current = cellKey;
+    }
 
     if (nextR !== rIdx || nextC !== cIdx) {
       e.preventDefault();
       const el = gridContainerRef.current?.querySelector<HTMLInputElement>(
         `input[data-grid-row="${nextR}"][data-grid-col="${nextC}"]`
       );
-      el?.focus();
-      el?.select();
+      if (el && !el.disabled) {
+        el.focus();
+        el.select();
+      } else {
+        skipBlurCellRef.current = null;
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      input.blur();
     }
   };
 
   const handleAddLine = () => {
     const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
-    commitRowsChange((prev) => [...prev, { rowId: `r-${Date.now()}`, costObjectId: defaultCo, serviceCode: "STD", hoursByDate: {} }]);
+    const newRowId = `r-${Date.now()}`;
+    commitRowsChange((prev) => [
+      ...prev,
+      { rowId: newRowId, costObjectId: defaultCo, serviceCode: "STD", correctionPeriod: null, hoursByDate: {} }
+    ]);
+    setActiveRowId(newRowId);
+  };
+
+  const handleAddCorrectionLine = () => {
+    const sourceRow = rows.find((r) => r.rowId === activeRowId) ?? rows[0];
+    const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
+    const costObjectId = priorCorrCopyActive && sourceRow?.costObjectId ? sourceRow.costObjectId : defaultCo;
+    const serviceCode = priorCorrCopyActive && sourceRow?.serviceCode ? sourceRow.serviceCode : "STD";
+    const newRowId = `r-corr-${Date.now()}`;
+    commitRowsChange((prev) => [
+      ...prev,
+      {
+        rowId: newRowId,
+        costObjectId,
+        serviceCode,
+        correctionPeriod: priorCorrYm,
+        hoursByDate: {}
+      }
+    ]);
+    setActiveRowId(newRowId);
+    setPriorCorrOpen(false);
+    onToast(`Added prior-month correction line for ${formatPeriodLabel(priorCorrYm)}.`, "info");
   };
 
   const handleDuplicateRow = (row: GridRow) => {
+    const newRowId = `r-cp-${Date.now()}`;
     commitRowsChange((prev) => [
       ...prev,
-      { rowId: `r-cp-${Date.now()}`, costObjectId: row.costObjectId, serviceCode: row.serviceCode, hoursByDate: {} }
+      {
+        rowId: newRowId,
+        costObjectId: row.costObjectId,
+        serviceCode: row.serviceCode,
+        correctionPeriod: row.correctionPeriod ?? null,
+        hoursByDate: {}
+      }
     ]);
+    setActiveRowId(newRowId);
   };
 
   const handleDeleteRow = (rowId: string) => {
-    commitRowsChange((prev) => prev.filter((r) => r.rowId !== rowId));
+    const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
+    commitRowsChange((prev) => {
+      const remaining = prev.filter((r) => r.rowId !== rowId);
+      if (remaining.length === 0) {
+        return [{ rowId: `r-empty-${Date.now()}`, costObjectId: defaultCo, serviceCode: "STD", correctionPeriod: null, hoursByDate: {} }];
+      }
+      return remaining;
+    });
+    setDraftCellText((prev) => {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${rowId}|`)) next[k] = v;
+      }
+      return next;
+    });
+    setCellErrors((prev) => {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${rowId}|`)) next[k] = v;
+      }
+      return next;
+    });
   };
 
   const handleFillRowWeek = (rowId: string, hours = 8) => {
     const activeWeekDays = (gridMode === "WEEK" ? weeks[weekIdx]?.days : allDays) ?? [];
-    const fillable = activeWeekDays.filter((d) => isWorkingDay(d, bootstrap.tenant.holidayCountry));
+    const targetRow = rows.find((r) => r.rowId === rowId);
+    const cp = normalizeCorrectionPeriod(targetRow?.correctionPeriod);
+    const maxDayInCorr = cp ? getDaysInMonth(cp).length : 31;
+    const fillable = activeWeekDays.filter(
+      (d) =>
+        Number(d.slice(8, 10)) <= maxDayInCorr &&
+        isWorkingDay(resolveEffectiveRowDate(d, cp), bootstrap.tenant.holidayCountry)
+    );
     commitRowsChange((prev) =>
       prev.map((r) => {
         if (r.rowId !== rowId) return r;
@@ -396,6 +726,7 @@ export function ConsultantView({
         return { ...r, hoursByDate: nextHours };
       })
     );
+    clearCellsDraftState(fillable.map((d) => `${rowId}|${d}`));
     onToast(`Filled ${fillable.length} working days with ${hours}h (holidays skipped).`, "info");
   };
 
@@ -409,17 +740,25 @@ export function ConsultantView({
     const prevByDow = new Map<number, string>();
     for (const d of prevWeek) prevByDow.set(getDayOfWeekUtc(d), d);
 
+    const clearedKeys: string[] = [];
     commitRowsChange((prev) =>
       prev.map((r) => {
+        const cp = normalizeCorrectionPeriod(r.correctionPeriod);
+        const maxDayInCorr = cp ? getDaysInMonth(cp).length : 31;
         const nextHours = { ...r.hoursByDate };
         for (const d of currWeek) {
-          if (!isWorkingDay(d, bootstrap.tenant.holidayCountry)) continue;
+          if (Number(d.slice(8, 10)) > maxDayInCorr) continue;
+          if (!isWorkingDay(resolveEffectiveRowDate(d, cp), bootstrap.tenant.holidayCountry)) continue;
           const prevDay = prevByDow.get(getDayOfWeekUtc(d));
-          if (prevDay && r.hoursByDate[prevDay]) nextHours[d] = r.hoursByDate[prevDay];
+          if (prevDay && r.hoursByDate[prevDay]) {
+            nextHours[d] = r.hoursByDate[prevDay];
+            clearedKeys.push(`${r.rowId}|${d}`);
+          }
         }
         return { ...r, hoursByDate: nextHours };
       })
     );
+    clearCellsDraftState(clearedKeys);
     onToast("Repeated previous week pattern (public holidays skipped).", "info");
   };
 
@@ -430,11 +769,17 @@ export function ConsultantView({
         onToast("No booking lines found in previous month.", "info");
         return;
       }
-      const existingKeys = new Set(rows.map((r) => `${r.costObjectId}|${r.serviceCode}`));
+      const existingKeys = new Set(rows.map((r) => `${r.costObjectId}|${r.serviceCode}|${normalizeCorrectionPeriod(r.correctionPeriod) ?? ""}`));
       const toAdd: GridRow[] = [];
       for (const t of templates) {
-        if (!existingKeys.has(`${t.costObjectId}|${t.serviceCode}`)) {
-          toAdd.push({ rowId: `r-prev-${Date.now()}-${toAdd.length}`, costObjectId: t.costObjectId, serviceCode: t.serviceCode, hoursByDate: {} });
+        if (!existingKeys.has(`${t.costObjectId}|${t.serviceCode}|`)) {
+          toAdd.push({
+            rowId: `r-prev-${Date.now()}-${toAdd.length}`,
+            costObjectId: t.costObjectId,
+            serviceCode: t.serviceCode,
+            correctionPeriod: null,
+            hoursByDate: {}
+          });
         }
       }
       if (toAdd.length === 0) onToast("All previous month lines are already in the grid.", "info");
@@ -449,6 +794,11 @@ export function ConsultantView({
 
   const handleSave = async () => {
     if (!detail) return;
+    if (hasCellErrors) {
+      onToast("Fix invalid hour entries (red cells) before saving.", "error");
+      setShowIssuesPopover(true);
+      return;
+    }
     setBusy(true);
     try {
       const saved = await adapter.saveDraft({
@@ -461,9 +811,12 @@ export function ConsultantView({
         lines: flatLines
       });
       setDetail(saved);
+      const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
+      setRows((prev) => pruneEmptyCorrectionRows(prev, defaultCo));
       setIssues([]);
       onToast("Draft saved & verified.", "success");
     } catch (e) {
+      if (e instanceof ValidationFailedError) setIssues(e.issues);
       onToast(e instanceof Error ? e.message : "Save failed", "error");
       setShowIssuesPopover(true);
     } finally {
@@ -473,6 +826,11 @@ export function ConsultantView({
 
   const handleRelease = async () => {
     if (!detail) return;
+    if (hasCellErrors) {
+      onToast("Fix invalid hour entries (red cells) before releasing.", "error");
+      setShowIssuesPopover(true);
+      return;
+    }
     setBusy(true);
     try {
       const released = await adapter.releaseMonth({
@@ -485,9 +843,12 @@ export function ConsultantView({
         lines: flatLines
       });
       setDetail(released);
+      const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
+      setRows((prev) => pruneEmptyCorrectionRows(prev, defaultCo));
       setIssues([]);
       onToast("Month released! Immutable consultant snapshot frozen for audit.", "success");
     } catch (e) {
+      if (e instanceof ValidationFailedError) setIssues(e.issues);
       onToast(e instanceof Error ? e.message : "Release blocked by validation rules", "error");
       setShowIssuesPopover(true);
     } finally {
@@ -497,6 +858,11 @@ export function ConsultantView({
 
   const handleApproverSave = async (approveAfterSave: boolean) => {
     if (!detail) return;
+    if (hasCellErrors) {
+      onToast("Fix invalid hour entries (red cells) before saving.", "error");
+      setShowIssuesPopover(true);
+      return;
+    }
     setBusy(true);
     try {
       const saved = await adapter.saveApproverEdits({
@@ -510,6 +876,8 @@ export function ConsultantView({
         approveAfterSave
       });
       setDetail(saved);
+      const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
+      setRows((prev) => pruneEmptyCorrectionRows(prev, defaultCo));
       onToast(
         approveAfterSave
           ? "Team Lead edits saved & month approved (consultant snapshot preserved)."
@@ -518,6 +886,7 @@ export function ConsultantView({
       );
       if (approveAfterSave && onExitApproverEdit) onExitApproverEdit();
     } catch (e) {
+      if (e instanceof ValidationFailedError) setIssues(e.issues);
       onToast(e instanceof Error ? e.message : "Save failed", "error");
       setShowIssuesPopover(true);
     } finally {
@@ -549,36 +918,71 @@ export function ConsultantView({
     }
   };
 
+  const isDirty = useMemo(() => {
+    if (!detail) return false;
+    if (Object.keys(draftCellText).length > 0) return true;
+    const normalize = (lines: Pick<TimesheetLineInput, "workDate" | "costObjectId" | "serviceCode" | "hours" | "correctionPeriod">[]) =>
+      lines
+        .filter((l) => round2(l.hours) !== 0)
+        .map((l) => `${l.workDate}|${l.costObjectId}|${l.serviceCode}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}|${round2(l.hours).toFixed(2)}`)
+        .sort()
+        .join(";");
+    return normalize(flatLines) !== normalize(detail.activeLines);
+  }, [detail, draftCellText, flatLines]);
+
   const workingDaysLeft = detail?.periodCutoff
     ? countWorkingDaysBetween(new Date().toISOString().slice(0, 10), detail.periodCutoff.consultantCutoff, bootstrap.tenant.holidayCountry)
     : 0;
-  const poPct = livePoAllocated && livePoAllocated > 0 ? Math.min(100, Math.round((liveWeighted / livePoAllocated) * 100)) : 0;
+  const poPctRaw = livePoAllocated && livePoAllocated > 0 ? Math.round((liveWeighted / livePoAllocated) * 100) : 0;
+  const poPctArc = Math.min(100, poPctRaw);
 
   // MY MONTHS VIEW
   if (viewTab === "MONTHS") {
+    const activeYear = Number(periodYm.slice(0, 4));
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">My Months ({periodYm.slice(0, 4)})</h1>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">My Months ({activeYear})</h1>
             <p className="text-xs text-slate-500">Annual submission history, PO utilization, and audit status for {activeUser?.fullName}.</p>
           </div>
-          {onChangeUser && (
-            <select
-              value={activeUserId}
-              onChange={(e) => onChangeUser(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs"
-            >
-              {bootstrap.users.filter((u) => u.active).map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.fullName} ({u.externalEmpId})
-                </option>
-              ))}
-            </select>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs">
+              <button
+                type="button"
+                aria-label="Previous year"
+                onClick={() => onChangePeriod(`${activeYear - 1}${periodYm.slice(4, 6)}`)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="px-2.5 text-xs font-semibold tabular-nums text-slate-800">{activeYear}</span>
+              <button
+                type="button"
+                aria-label="Next year"
+                onClick={() => onChangePeriod(`${activeYear + 1}${periodYm.slice(4, 6)}`)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+            {onChangeUser && (
+              <select
+                value={activeUserId}
+                onChange={(e) => onChangeUser(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs"
+              >
+                {bootstrap.users.filter((u) => u.active).map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName} ({u.externalEmpId})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
 
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
               <tr>
@@ -736,14 +1140,14 @@ export function ConsultantView({
             <button
               type="button"
               onClick={() => setGridMode("WEEK")}
-              className={`rounded-lg px-2.5 py-1 transition ${gridMode === "WEEK" ? "bg-slate-900 text-white" : "text-slate-600"}`}
+              className={`rounded-lg px-2.5 py-1 transition ${gridMode === "WEEK" ? "btn-brand" : "text-slate-600 hover:text-slate-900"}`}
             >
               Week
             </button>
             <button
               type="button"
               onClick={() => setGridMode("MONTH")}
-              className={`rounded-lg px-2.5 py-1 transition ${gridMode === "MONTH" ? "bg-slate-900 text-white" : "text-slate-600"}`}
+              className={`rounded-lg px-2.5 py-1 transition ${gridMode === "MONTH" ? "btn-brand" : "text-slate-600 hover:text-slate-900"}`}
             >
               Month
             </button>
@@ -773,19 +1177,21 @@ export function ConsultantView({
               {/* SVG Circular Gauge */}
               <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
                 <svg className="h-14 w-14 -rotate-90" viewBox="0 0 36 36">
-                  <circle cx="18" cy="18" r="15.5" fill="none" stroke="#f1f5f9" strokeWidth="3.2" />
+                  <circle cx="18" cy="18" r="15.9155" fill="none" stroke="#f1f5f9" strokeWidth="3.2" />
                   <circle
                     cx="18"
                     cy="18"
-                    r="15.5"
+                    r="15.9155"
                     fill="none"
                     stroke={poHealth === "EXCEEDED" ? "#e11d48" : poHealth === "LOW" ? "#d97706" : "var(--brand-primary)"}
                     strokeWidth="3.2"
                     strokeLinecap="round"
-                    strokeDasharray={`${poPct}, 100`}
+                    strokeDasharray={`${poPctArc}, 100`}
                   />
                 </svg>
-                <span className="tabular-nums absolute text-xs font-bold text-slate-800">{poPct}%</span>
+                <span className={`tabular-nums absolute text-[11px] font-bold ${poHealth === "EXCEEDED" ? "text-rose-600" : "text-slate-800"}`}>
+                  {poPctRaw}%
+                </span>
               </div>
 
               <div className="min-w-0 flex-1">
@@ -830,17 +1236,26 @@ export function ConsultantView({
                   </button>
                 </div>
 
-                {/* Crisp SVG Mini Bar Chart */}
-                <div className="mt-2 flex h-10 items-end gap-1">
-                  {visibleDays.slice(0, 22).map((d) => {
+                {/* Crisp SVG Mini Bar Chart (full month daily pace) */}
+                <div className="mt-2 flex h-10 items-end gap-[2px]">
+                  {allDays.map((d) => {
                     const h = dailyTotals[d] ?? 0;
-                    const heightPct = Math.min(100, Math.round((h / 10) * 100));
+                    const cap = bootstrap.systemParameters.maxDailyHours || 12;
+                    const heightPct = Math.min(100, Math.round((h / Math.max(8, cap)) * 100));
                     const isHol = Boolean(holidays[d]);
                     return (
-                      <div key={d} className="group relative flex h-full flex-1 flex-col justify-end" title={`${d}: ${h}h${isHol ? ` (${holidays[d]})` : ""}`}>
+                      <div key={d} className="group relative flex h-full flex-1 flex-col justify-end" title={`${d}: ${formatCompactHours(h)}h${isHol ? ` (${holidays[d]})` : ""}`}>
                         <div
                           className={`w-full rounded-t-xs transition-all ${
-                            h > 10 ? "bg-amber-500" : h > 0 ? "bg-[var(--brand-primary)]" : isHol ? "bg-amber-200" : "bg-slate-100"
+                            h > 24.005
+                              ? "bg-rose-500"
+                              : h > cap + 0.005
+                                ? "bg-amber-500"
+                                : h > 0
+                                  ? "bg-[var(--brand-primary)]"
+                                  : isHol
+                                    ? "bg-amber-200"
+                                    : "bg-slate-100"
                           }`}
                           style={{ height: `${Math.max(12, heightPct)}%` }}
                         />
@@ -888,7 +1303,11 @@ export function ConsultantView({
           {isPeriodLocked && !approverEditMode && (
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-4 py-2.5 text-xs font-medium text-slate-700">
               <Lock className="h-4 w-4 shrink-0 text-slate-500" />
-              Month locked ({detail.header.status}). Inspect/print A4 PDF or request a correction from the footer bar.
+              {detail.header.status === "APPROVED"
+                ? "Month approved and locked. Inspect/print A4 PDF or contact an Admin to unlock."
+                : detail.header.status === "RELEASED"
+                  ? "Month released for approval. Inspect/print A4 PDF or click Ask Correction in the footer."
+                  : `Month locked (${detail.header.status}). Inspect/print A4 PDF or contact FinOps Admin.`}
             </div>
           )}
           {detail.header.lastComment && (
@@ -902,7 +1321,7 @@ export function ConsultantView({
       {/* MODERN KEYBOARD-FIRST SPREADSHEET WORKSPACE (ZERO RADIO BUTTONS!) */}
       <div ref={gridContainerRef} className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={isPeriodLocked}
@@ -910,6 +1329,18 @@ export function ConsultantView({
               className="btn-brand inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" /> Add Line
+            </button>
+            <button
+              type="button"
+              disabled={isPeriodLocked}
+              onClick={() => {
+                setPriorCorrYm(shiftPeriodYm(periodYm, -1));
+                setPriorCorrOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-40"
+              title="Book forgotten hours from a previously closed month inside this open accounting period"
+            >
+              <CalendarClock className="h-3.5 w-3.5" /> Correction (prev. month)
             </button>
             <button
               type="button"
@@ -932,7 +1363,7 @@ export function ConsultantView({
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <span className="hidden md:inline">Arrow keys to navigate · Drag cell corner to fill ·</span>
+            <span className="hidden md:inline">Supports decimals (7,5) &amp; hh:mm (7:30, 7u52) · Arrow keys ·</span>
             <button
               type="button"
               disabled={undoStack.length === 0 || isPeriodLocked}
@@ -954,17 +1385,47 @@ export function ConsultantView({
           </div>
         </div>
 
+        {hasCellErrors && (
+          <div role="alert" className="flex items-center justify-between gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+              <span>
+                {Object.values(cellErrors)[0]} (Press <kbd className="rounded bg-white px-1 font-mono text-[10px]">Esc</kbd> inside a cell to revert.)
+              </span>
+            </div>
+            <span className="shrink-0 font-mono text-[11px] font-semibold">{Object.keys(cellErrors).length} invalid cell(s)</span>
+          </div>
+        )}
+
         <div className="overflow-x-auto select-none">
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-500">
-                <th className="sticky left-0 z-20 min-w-[240px] border-r border-slate-200/80 bg-slate-50 px-4 py-2.5 text-left font-semibold">
+                <th
+                  className={`sticky left-0 z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-left font-semibold ${
+                    gridMode === "MONTH"
+                      ? "w-[205px] min-w-[205px] max-w-[205px] px-3"
+                      : "w-[220px] min-w-[220px] max-w-[220px] px-3"
+                  }`}
+                >
                   {objectColTitle}
                 </th>
-                <th className="sticky left-[240px] z-20 min-w-[125px] border-r border-slate-200/80 bg-slate-50 px-2.5 py-2.5 text-left font-semibold">
+                <th
+                  className={`sticky z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-left font-semibold ${
+                    gridMode === "MONTH"
+                      ? "left-[205px] w-[106px] min-w-[106px] max-w-[106px] px-2"
+                      : "left-[220px] w-[112px] min-w-[112px] max-w-[112px] px-2"
+                  }`}
+                >
                   Tariff
                 </th>
-                <th className="sticky left-[365px] z-20 min-w-[68px] border-r border-slate-200/80 bg-slate-50 px-2.5 py-2.5 text-right font-semibold shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                <th
+                  className={`sticky z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-right font-semibold shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                    gridMode === "MONTH"
+                      ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2"
+                      : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
+                  }`}
+                >
                   Month
                 </th>
                 {visibleDays.map((d) => {
@@ -975,7 +1436,9 @@ export function ConsultantView({
                     <th
                       key={d}
                       title={holidayName ? `Public Holiday: ${holidayName}` : d}
-                      className={`min-w-[58px] border-r border-slate-100 px-1 py-2 text-center font-medium ${
+                      className={`border-r border-slate-100 py-2 text-center font-medium ${
+                        gridMode === "MONTH" ? "min-w-[46px] px-0.5" : "min-w-[50px] px-1"
+                      } ${
                         holidayName ? "bg-amber-50 text-amber-800" : wknd ? "bg-slate-100/70 text-slate-400" : "text-slate-600"
                       }`}
                     >
@@ -984,31 +1447,58 @@ export function ConsultantView({
                     </th>
                   );
                 })}
-                <th className="min-w-[68px] bg-slate-50 px-3 py-2.5 text-right font-semibold text-slate-700">
+                <th className="min-w-[56px] bg-slate-50 px-2 py-2.5 text-right font-semibold text-slate-700">
                   {gridMode === "WEEK" ? "Week" : "Total"}
                 </th>
-                <th className="w-24 bg-slate-50 px-2 py-2.5 text-right font-semibold text-slate-400" />
+                <th className="w-[84px] bg-slate-50 px-1.5 py-2.5 text-right font-semibold text-slate-400" />
               </tr>
             </thead>
 
             <tbody className="divide-y divide-slate-100">
               {rows.map((row, rIdx) => {
                 const co = coMap.get(row.costObjectId);
+                const cp = normalizeCorrectionPeriod(row.correctionPeriod);
+                const isCorr = Boolean(cp);
                 const monthRowSum = round2(Object.values(row.hoursByDate).reduce((s, h) => s + h, 0));
                 const visibleRowSum = round2(visibleDays.reduce((s, d) => s + (row.hoursByDate[d] ?? 0), 0));
 
                 return (
-                  <tr key={row.rowId} className="group bg-white transition hover:bg-slate-50/70">
-                    <td className="sticky left-0 z-10 border-r border-slate-200/70 bg-inherit px-3 py-2">
+                  <tr
+                    key={row.rowId}
+                    onClick={() => setActiveRowId(row.rowId)}
+                    className={`group transition ${
+                      isCorr ? "bg-sky-50/60 hover:bg-sky-100/60" : "bg-white hover:bg-slate-50/70"
+                    }`}
+                  >
+                    <td
+                      className={`sticky left-0 z-10 overflow-hidden border-r border-slate-200/70 py-2 ${
+                        gridMode === "MONTH"
+                          ? "w-[205px] min-w-[205px] max-w-[205px] px-2"
+                          : "w-[220px] min-w-[220px] max-w-[220px] px-2.5"
+                      } ${isCorr ? "bg-sky-50" : "bg-white group-hover:bg-slate-50"}`}
+                    >
                       <button
                         type="button"
                         disabled={isPeriodLocked}
-                        onClick={() => setVhRowId(row.rowId)}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left transition hover:bg-white hover:ring-1 hover:ring-slate-200 disabled:pointer-events-none"
+                        onClick={() => {
+                          setActiveRowId(row.rowId);
+                          setVhRowId(row.rowId);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 overflow-hidden rounded-lg px-2 py-1 text-left transition hover:bg-white hover:ring-1 hover:ring-slate-200 disabled:pointer-events-none"
                       >
                         <div className="min-w-0">
-                          <div className="truncate font-mono text-xs font-semibold text-slate-900">
-                            {co ? (co.subCode ? `${co.code} / ${co.subCode}` : co.code) : "Select booking object..."}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate font-mono text-xs font-semibold text-slate-900">
+                              {co ? (co.subCode ? `${co.code} / ${co.subCode}` : co.code) : "Select booking object..."}
+                            </span>
+                            {cp && (
+                              <span
+                                className="inline-flex shrink-0 items-center rounded-full border border-sky-200 bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"
+                                title={`Prior-month correction for ${formatPeriodLabel(cp)}`}
+                              >
+                                {formatCorrectionBadge(cp)}
+                              </span>
+                            )}
                           </div>
                           <div className="truncate text-[11px] text-slate-500">{co?.label ?? "Click to search"}</div>
                         </div>
@@ -1016,15 +1506,25 @@ export function ConsultantView({
                       </button>
                     </td>
 
-                    <td className="sticky left-[240px] z-10 border-r border-slate-200/70 bg-inherit px-2 py-2">
+                    <td
+                      className={`sticky z-10 border-r border-slate-200/70 py-2 ${
+                        gridMode === "MONTH"
+                          ? "left-[205px] w-[106px] min-w-[106px] max-w-[106px] px-1.5"
+                          : "left-[220px] w-[112px] min-w-[112px] max-w-[112px] px-1.5"
+                      } ${isCorr ? "bg-sky-50" : "bg-white group-hover:bg-slate-50"}`}
+                    >
                       <select
                         disabled={isPeriodLocked}
+                        aria-label="Tariff code"
                         value={row.serviceCode}
+                        onFocus={() => setActiveRowId(row.rowId)}
                         onChange={(e) => {
                           const val = e.target.value;
                           commitRowsChange((prev) => prev.map((r) => (r.rowId === row.rowId ? { ...r, serviceCode: val } : r)));
                         }}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-700 focus:border-slate-400 focus:outline-none disabled:bg-slate-50"
+                        className={`w-full rounded-lg border border-slate-200 bg-white py-1.5 font-semibold text-slate-700 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 ${
+                          gridMode === "MONTH" ? "px-1.5 text-[11px]" : "px-1.5 text-[11px]"
+                        }`}
                       >
                         {bootstrap.serviceCodes.filter((sc) => sc.active || sc.code === row.serviceCode).map((sc) => (
                           <option key={sc.code} value={sc.code}>
@@ -1034,59 +1534,124 @@ export function ConsultantView({
                       </select>
                     </td>
 
-                    <td className="tabular-nums sticky left-[365px] z-10 border-r border-slate-200/70 bg-inherit px-2.5 py-2 text-right font-semibold text-slate-600 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
-                      {monthRowSum > 0 ? monthRowSum.toFixed(1) : "0"}
+                    <td
+                      className={`tabular-nums sticky z-10 border-r border-slate-200/70 py-2 text-right font-semibold text-slate-600 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                        gridMode === "MONTH"
+                          ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
+                          : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
+                      } ${isCorr ? "bg-sky-50" : "bg-white group-hover:bg-slate-50"}`}
+                    >
+                      {monthRowSum > 0 ? formatCompactHours(monthRowSum) : "0"}
                     </td>
 
                     {visibleDays.map((d, cIdx) => {
                       const val = row.hoursByDate[d];
+                      const cellKey = `${row.rowId}|${d}`;
+                      const cellErr = cellErrors[cellKey];
+                      const dayNum = Number(d.slice(8, 10));
+                      const invalidCorrDay = Boolean(cp && dayNum > getDaysInMonth(cp).length);
+                      const cellDisabled = isPeriodLocked || invalidCorrDay;
+                      const displayValue =
+                        cellKey in draftCellText ? draftCellText[cellKey] : val !== undefined ? formatCompactHours(val) : "";
+                      const effDate = !invalidCorrDay ? resolveEffectiveRowDate(d, cp) : d;
+                      const corrDayHint =
+                        cp && !invalidCorrDay
+                          ? `${formatPeriodLabel(cp)} day ${dayNum} (${WEEKDAY_SHORT[getDayOfWeekUtc(effDate)]}, ${effDate})`
+                          : undefined;
                       const isHol = Boolean(holidays[d]);
                       const wknd = isWeekend(d);
-                      const overCap = (dailyTotals[d] ?? 0) > bootstrap.systemParameters.maxDailyHours;
+                      const bucketSum = bucketedDailyTotals[`${d}|${cp ?? ""}`] ?? 0;
+                      const overHardCap = bucketSum > 24.005;
+                      const overSoftCap =
+                        !overHardCap &&
+                        bootstrap.systemParameters.ruleModes.R3 !== "OFF" &&
+                        bucketSum > bootstrap.systemParameters.maxDailyHours + 0.005;
                       const inDragRange =
+                        !invalidCorrDay &&
                         dragFill &&
                         dragFill.rowId === row.rowId &&
                         cIdx >= Math.min(dragFill.startCol, dragFill.endCol) &&
                         cIdx <= Math.max(dragFill.startCol, dragFill.endCol);
+                      const cellTooltip = invalidCorrDay
+                        ? `Day ${dayNum} does not exist in ${formatPeriodLabel(cp as string)}`
+                        : cellErr
+                          ? cellErr
+                          : overHardCap
+                            ? `Hard physical 24h/day limit exceeded (${bucketSum.toFixed(2)} h)`
+                            : overSoftCap
+                              ? `Exceeds ${bootstrap.systemParameters.maxDailyHours}h daily cap (${bucketSum.toFixed(2)} h)`
+                              : corrDayHint;
 
                       return (
                         <td
                           key={d}
+                          title={cellTooltip}
                           onMouseEnter={() => {
                             if (dragFill && dragFill.rowId === row.rowId) {
                               setDragFill({ ...dragFill, endCol: cIdx });
                             }
                           }}
-                          className={`relative border-r border-slate-100 p-1 ${
-                            inDragRange
-                              ? "bg-brand-soft ring-1 ring-inset ring-[var(--brand-primary)]"
-                              : overCap
-                                ? "bg-rose-50"
-                                : isHol
-                                  ? "bg-amber-50/70"
-                                  : wknd
-                                    ? "bg-slate-50"
-                                    : ""
+                          className={`relative border-r border-slate-100 ${gridMode === "MONTH" ? "p-0.5" : "p-1"} ${
+                            invalidCorrDay
+                              ? "bg-slate-100/80"
+                              : inDragRange
+                                ? "bg-brand-soft ring-1 ring-inset ring-[var(--brand-primary)]"
+                                : cellErr || overHardCap
+                                  ? "bg-rose-50"
+                                  : overSoftCap
+                                    ? bootstrap.systemParameters.ruleModes.R3 === "ERROR"
+                                      ? "bg-rose-50/80"
+                                      : "bg-amber-50/80"
+                                    : isCorr
+                                      ? ""
+                                      : isHol
+                                        ? "bg-amber-50/70"
+                                        : wknd
+                                          ? "bg-slate-50"
+                                          : ""
                           }`}
                         >
                           <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            max="24"
+                            type="text"
+                            inputMode="text"
+                            aria-label={`${co?.code ?? "Row"} ${row.serviceCode} ${corrDayHint ?? d}`}
+                            aria-invalid={Boolean(cellErr || overHardCap)}
                             data-grid-row={rIdx}
                             data-grid-col={cIdx}
-                            disabled={isPeriodLocked}
-                            value={val ?? ""}
-                            onKeyDown={(e) => handleCellKeyDown(e, rIdx, cIdx)}
-                            onChange={(e) => updateCell(row.rowId, d, e.target.value)}
-                            placeholder="·"
-                            className={`tabular-nums w-full rounded-md px-1 py-1.5 text-center text-xs transition focus:bg-white focus:ring-2 focus:ring-[var(--brand-primary)] focus:outline-none disabled:bg-transparent ${
-                              val ? "font-semibold text-slate-900" : "text-slate-300"
-                            } ${overCap ? "text-rose-700" : ""}`}
+                            disabled={cellDisabled}
+                            value={invalidCorrDay ? "" : displayValue}
+                            title={cellTooltip}
+                            onFocus={(e) => {
+                              if (skipBlurCellRef.current === cellKey) {
+                                skipBlurCellRef.current = null;
+                              }
+                              setActiveRowId(row.rowId);
+                              e.currentTarget.select();
+                            }}
+                            onBlur={(e) => {
+                              if (skipBlurCellRef.current === cellKey) {
+                                skipBlurCellRef.current = null;
+                                return;
+                              }
+                              commitCellValue(row.rowId, d, e.currentTarget.value);
+                            }}
+                            onKeyDown={(e) => handleCellKeyDown(e, row.rowId, d, rIdx, cIdx)}
+                            onChange={(e) => handleCellChange(row.rowId, d, e.target.value)}
+                            placeholder={invalidCorrDay ? "" : "·"}
+                            className={`tabular-nums w-full rounded-md text-center transition focus:bg-white focus:ring-2 focus:outline-none disabled:bg-transparent ${
+                              gridMode === "MONTH"
+                                ? "px-0.5 py-1 text-[11px] tracking-tight"
+                                : "px-1 py-1.5 text-xs"
+                            } ${
+                              cellErr
+                                ? "bg-rose-50 font-semibold text-rose-800 ring-2 ring-rose-500 focus:ring-rose-500"
+                                : "focus:ring-[var(--brand-primary)]"
+                            } ${
+                              !cellErr && displayValue ? "font-semibold text-slate-900" : !cellErr ? "text-slate-300" : ""
+                            } ${!cellErr && (overHardCap || (overSoftCap && bootstrap.systemParameters.ruleModes.R3 === "ERROR")) ? "text-rose-700" : ""}`}
                           />
                           {/* Excel-style Drag-to-Fill Handle */}
-                          {!isPeriodLocked && val && val > 0 && (
+                          {!cellDisabled && !cellErr && val && val > 0 && (
                             <span
                               onMouseDown={(e) => {
                                 e.preventDefault();
@@ -1100,8 +1665,8 @@ export function ConsultantView({
                       );
                     })}
 
-                    <td className="tabular-nums bg-slate-50/60 px-3 py-2 text-right font-bold text-slate-900">
-                      {visibleRowSum.toFixed(1)}
+                    <td className="tabular-nums whitespace-nowrap bg-slate-50/60 px-2.5 py-2 text-right font-bold text-slate-900">
+                      {formatCompactHours(visibleRowSum)}
                     </td>
 
                     {/* Clean Row Hover Actions (Zero Radio Buttons!) */}
@@ -1111,6 +1676,7 @@ export function ConsultantView({
                           <button
                             type="button"
                             onClick={() => handleFillRowWeek(row.rowId, 8)}
+                            aria-label="Fill working days with 8h"
                             className="rounded-md p-1.5 text-slate-500 hover:bg-brand-soft hover:text-brand"
                             title="Fill working days with 8h (skips holidays)"
                           >
@@ -1119,6 +1685,7 @@ export function ConsultantView({
                           <button
                             type="button"
                             onClick={() => handleDuplicateRow(row)}
+                            aria-label="Duplicate line"
                             className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                             title="Duplicate line"
                           >
@@ -1127,6 +1694,7 @@ export function ConsultantView({
                           <button
                             type="button"
                             onClick={() => handleDeleteRow(row.rowId)}
+                            aria-label="Delete line"
                             className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                             title="Delete line"
                           >
@@ -1141,28 +1709,53 @@ export function ConsultantView({
 
               {/* Daily Total Footer Row */}
               <tr className="border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
-                <td className="sticky left-0 z-10 border-r border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] tracking-wide text-slate-500 uppercase" colSpan={2}>
+                <td
+                  className={`sticky left-0 z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-[11px] tracking-wide text-slate-500 uppercase ${
+                    gridMode === "MONTH" ? "px-3" : "px-4"
+                  }`}
+                  colSpan={2}
+                >
                   Daily Total
                 </td>
-                <td className="tabular-nums sticky left-[365px] z-10 border-r border-slate-200 bg-slate-50 px-2.5 py-2.5 text-right shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
-                  {liveBase.toFixed(1)}
+                <td
+                  className={`tabular-nums sticky z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-right shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                    gridMode === "MONTH"
+                      ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
+                      : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
+                  }`}
+                >
+                  {formatCompactHours(liveBase)}
                 </td>
                 {visibleDays.map((d) => {
                   const sum = dailyTotals[d] ?? 0;
-                  const over = sum > bootstrap.systemParameters.maxDailyHours;
+                  const anyHard = Object.entries(bucketedDailyTotals).some(([k, v]) => k.startsWith(`${d}|`) && v > 24.005);
+                  const overSoft =
+                    !anyHard &&
+                    bootstrap.systemParameters.ruleModes.R3 !== "OFF" &&
+                    Object.entries(bucketedDailyTotals).some(
+                      ([k, v]) => k.startsWith(`${d}|`) && v > bootstrap.systemParameters.maxDailyHours + 0.005
+                    );
                   return (
                     <td
                       key={d}
-                      className={`tabular-nums border-r border-slate-100 px-1 py-2.5 text-center ${
-                        over ? "bg-rose-100 text-rose-700" : sum > 0 ? "text-slate-900" : "text-slate-300"
+                      className={`tabular-nums whitespace-nowrap border-r border-slate-100 py-2.5 text-center ${
+                        gridMode === "MONTH" ? "px-0.5 text-[11px] tracking-tight" : "px-1"
+                      } ${
+                        anyHard || (overSoft && bootstrap.systemParameters.ruleModes.R3 === "ERROR")
+                          ? "bg-rose-100 text-rose-700"
+                          : overSoft
+                            ? "bg-amber-100 text-amber-800"
+                            : sum > 0
+                              ? "text-slate-900"
+                              : "text-slate-300"
                       }`}
                     >
-                      {sum > 0 ? sum.toFixed(1) : "·"}
+                      {sum > 0 ? formatCompactHours(sum) : "·"}
                     </td>
                   );
                 })}
-                <td className="tabular-nums bg-slate-100/80 px-3 py-2.5 text-right">
-                  {round2(visibleDays.reduce((s, d) => s + (dailyTotals[d] ?? 0), 0)).toFixed(1)}
+                <td className="tabular-nums whitespace-nowrap bg-slate-100/80 px-2.5 py-2.5 text-right">
+                  {formatCompactHours(round2(visibleDays.reduce((s, d) => s + (dailyTotals[d] ?? 0), 0)))}
                 </td>
                 <td className="bg-slate-50" />
               </tr>
@@ -1226,6 +1819,11 @@ export function ConsultantView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isDirty && !isPeriodLocked && (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                Unsaved edits
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setInspectOpen(true)}
@@ -1238,7 +1836,7 @@ export function ConsultantView({
               <>
                 <button
                   type="button"
-                  disabled={busy || isPeriodLocked}
+                  disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={() => handleApproverSave(false)}
                   className="rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-semibold text-purple-900 hover:bg-purple-100 disabled:opacity-40"
                 >
@@ -1246,7 +1844,7 @@ export function ConsultantView({
                 </button>
                 <button
                   type="button"
-                  disabled={busy || isPeriodLocked}
+                  disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={() => handleApproverSave(true)}
                   className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
                 >
@@ -1255,7 +1853,7 @@ export function ConsultantView({
               </>
             ) : (
               <>
-                {(detail.header.status === "RELEASED" || detail.header.status === "APPROVED") && (
+                {detail.header.status === "RELEASED" && (
                   <button
                     type="button"
                     onClick={() => setCorrectionOpen(true)}
@@ -1266,7 +1864,7 @@ export function ConsultantView({
                 )}
                 <button
                   type="button"
-                  disabled={busy || isPeriodLocked}
+                  disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={handleSave}
                   className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
                 >
@@ -1274,7 +1872,7 @@ export function ConsultantView({
                 </button>
                 <button
                   type="button"
-                  disabled={busy || isPeriodLocked}
+                  disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={handleRelease}
                   className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs disabled:opacity-40"
                 >
@@ -1309,13 +1907,101 @@ export function ConsultantView({
         costObjects={bootstrap.costObjects}
         serviceCodes={bootstrap.serviceCodes}
         country={bootstrap.tenant.holidayCountry}
+        lowPoWarnHours={bootstrap.systemParameters.lowPoWarnHours}
+        hasWhiteLabel={bootstrap.licenseStatus.unlockedFeatures.includes("WHITE_LABEL")}
+        hasUnsavedChanges={isDirty}
         onClose={() => setInspectOpen(false)}
       />
 
+      {/* Add Prior-Month Correction Line Modal (Feature 5) */}
+      {priorCorrOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setPriorCorrOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add Prior-Month Correction Row"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-semibold text-slate-900">Add Prior-Month Correction Row</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Book forgotten hours from a previously closed month inside <strong>{formatPeriodLabel(periodYm)}</strong> without reopening closed books.
+              Daily hours caps are evaluated separately for each correction month.
+            </p>
+            <div className="mt-4 space-y-3 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700">Prior Accounting Period</label>
+                <select
+                  value={priorCorrYm}
+                  onChange={(e) => setPriorCorrYm(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-medium text-slate-800 focus:border-slate-400 focus:outline-none"
+                >
+                  {priorMonthOptions.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {formatPeriodLabel(ym)} ({ym})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {(() => {
+                const src = rows.find((r) => r.rowId === activeRowId) ?? rows[0];
+                const srcCo = src ? coMap.get(src.costObjectId) : undefined;
+                return (
+                  <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={priorCorrCopyActive}
+                      onChange={(e) => setPriorCorrCopyActive(e.target.checked)}
+                      className="mt-0.5 rounded"
+                    />
+                    <span>
+                      <span className="font-semibold">Copy booking object &amp; tariff from active row</span>
+                      {srcCo && (
+                        <span className="mt-0.5 block font-mono text-[11px] text-slate-500">
+                          {srcCo.code}{srcCo.subCode ? ` / ${srcCo.subCode}` : ""} · {src?.serviceCode}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                );
+              })()}
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPriorCorrOpen(false)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAddCorrectionLine}
+                className="btn-brand rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+              >
+                Add Correction Line
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Ask for Correction Modal */}
       {correctionOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setCorrectionOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Request Post-Release Correction"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <h3 className="text-sm font-semibold text-slate-900">Request Post-Release Correction</h3>
             <p className="mt-1 text-xs text-slate-500">Flags a priority badge for your Team Lead without unlocking hours prematurely.</p>
             <textarea

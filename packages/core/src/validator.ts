@@ -1,5 +1,5 @@
-import { getDayOfWeekUtc, getPublicHolidays } from "./holidays.js";
-import { calcWeightedHours, round2 } from "./math.js";
+import { getDayOfWeekUtc, getDaysInMonth, getPublicHolidays } from "./holidays.js";
+import { calcWeightedHours, normalizeCorrectionPeriod, round2 } from "./math.js";
 import type {
   CostObject,
   HolidayCountry,
@@ -59,8 +59,31 @@ function isValidCostObjectPattern(co: CostObject): boolean {
   return false;
 }
 
+const HARD_MAX_DAILY_HOURS = 24;
+
+function isValidPeriodYm(ym: string): boolean {
+  if (!/^\d{6}$/.test(ym)) return false;
+  const m = Number(ym.slice(4, 6));
+  return m >= 1 && m <= 12;
+}
+
+function resolveCorrectionEffectiveDate(workDate: string, correctionPeriod: string): string | null {
+  if (!isValidPeriodYm(correctionPeriod) || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) return null;
+  const day = Number(workDate.slice(8, 10));
+  const days = getDaysInMonth(correctionPeriod);
+  return day >= 1 && day <= days.length ? days[day - 1] : null;
+}
+
 export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
+  if (!isValidPeriodYm(ctx.periodYm)) {
+    issues.push({
+      rule: "R1",
+      severity: "ERROR",
+      message: `Invalid accounting period "${ctx.periodYm}". Expected YYYYMM (e.g. 202612).`
+    });
+    return issues;
+  }
   const coMap = new Map(ctx.costObjects.map((c) => [c.id, c]));
 
   // R1: Period open & cutoff check
@@ -106,23 +129,125 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
     return issues;
   }
 
-  const dailyTotals = new Map<string, number>();
+  const dailyTotals = new Map<
+    string,
+    { workDate: string; effectiveDate: string; correctionPeriod: string | null; sum: number }
+  >();
   const yearCache = new Map<number, Record<string, string>>();
   const seenRowErrors = new Set<string>();
+  const validPeriodDays = new Set(getDaysInMonth(ctx.periodYm));
+  const serviceCodeMap = new Map(ctx.serviceCodes.map((sc) => [sc.code, sc]));
 
   for (const line of ctx.lines) {
-    const hours = round2(line.hours);
-    if (hours === 0) continue;
+    const cp = normalizeCorrectionPeriod(line.correctionPeriod);
+    const rowKey = `${line.costObjectId}|${line.serviceCode}|${cp ?? ""}`;
 
-    const rowKey = `${line.costObjectId}|${line.serviceCode}`;
-
-    if (hours < 0) {
-      pushIssue(issues, ctx.params, "R3", `Negative hours (${hours}) are not allowed on ${line.workDate}.`, {
+    if (typeof line.hours !== "number" || !Number.isFinite(line.hours)) {
+      issues.push({
+        rule: "R3",
+        severity: "ERROR",
         rowKey,
-        date: line.workDate
+        date: line.workDate,
+        message: `Invalid non-numeric hours value on ${line.workDate}.`
       });
       continue;
     }
+
+    const hours = round2(line.hours);
+    if (hours === 0) continue;
+
+    if (hours < 0) {
+      issues.push({
+        rule: "R3",
+        severity: "ERROR",
+        rowKey,
+        date: line.workDate,
+        message: `Negative hours (${hours}) are not allowed on ${line.workDate}.`
+      });
+      continue;
+    }
+
+    if (!validPeriodDays.has(line.workDate)) {
+      issues.push({
+        rule: "R1",
+        severity: "ERROR",
+        rowKey,
+        date: line.workDate,
+        message: `Work date "${line.workDate}" is not a valid calendar date in period ${ctx.periodYm}.`
+      });
+      continue;
+    }
+
+    const sc = serviceCodeMap.get(line.serviceCode);
+    if (!sc) {
+      if (!seenRowErrors.has(`SC:${rowKey}`)) {
+        seenRowErrors.add(`SC:${rowKey}`);
+        issues.push({
+          rule: "R2",
+          severity: "ERROR",
+          rowKey,
+          message: `Unknown tariff code "${line.serviceCode}".`
+        });
+      }
+    } else if (!sc.active && (ctx.action === "SAVE_DRAFT" || ctx.action === "RELEASE" || ctx.action === "APPROVER_EDIT")) {
+      if (!seenRowErrors.has(`SC_INACTIVE:${rowKey}`)) {
+        seenRowErrors.add(`SC_INACTIVE:${rowKey}`);
+        issues.push({
+          rule: "R2",
+          severity: "ERROR",
+          rowKey,
+          message: `Tariff code "${line.serviceCode}" is inactive and cannot be booked.`
+        });
+      }
+    }
+
+    // Prior-month correction period validation
+    let correctionEffectiveDate: string | null = null;
+    if (cp !== null) {
+      if (!isValidPeriodYm(cp)) {
+        if (!seenRowErrors.has(`CP_FMT:${rowKey}`)) {
+          seenRowErrors.add(`CP_FMT:${rowKey}`);
+          issues.push({
+            rule: "R1",
+            severity: "ERROR",
+            rowKey,
+            message: `Invalid correction period "${cp}". Expected YYYYMM (e.g. 202611).`
+          });
+        }
+      } else if (cp > ctx.periodYm) {
+        if (!seenRowErrors.has(`CP_FUT:${rowKey}`)) {
+          seenRowErrors.add(`CP_FUT:${rowKey}`);
+          issues.push({
+            rule: "R1",
+            severity: "ERROR",
+            rowKey,
+            message: `Correction period ${cp} cannot be in the future relative to active period ${ctx.periodYm}.`
+          });
+        }
+      } else {
+        if (cp === ctx.periodYm && !seenRowErrors.has(`CP_SAME:${rowKey}`)) {
+          seenRowErrors.add(`CP_SAME:${rowKey}`);
+          issues.push({
+            rule: "R1",
+            severity: "WARNING",
+            rowKey,
+            message: `Correction period ${cp} matches active period ${ctx.periodYm}. Use a regular booking row instead.`
+          });
+        }
+        correctionEffectiveDate = resolveCorrectionEffectiveDate(line.workDate, cp);
+        if (!correctionEffectiveDate) {
+          issues.push({
+            rule: "R1",
+            severity: "ERROR",
+            rowKey,
+            date: line.workDate,
+            message: `Day ${Number(line.workDate.slice(8, 10))} does not exist in correction period ${cp}.`
+          });
+        }
+      }
+    }
+
+    const effectiveDate = correctionEffectiveDate ?? line.workDate;
 
     const co = coMap.get(line.costObjectId);
     if (!co) {
@@ -131,14 +256,14 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
         pushIssue(issues, ctx.params, "R2", "Select a valid booking object for every row with hours.", { rowKey });
       }
     } else {
-      if (co.status !== "ACTIVE" || line.workDate < co.validFrom || line.workDate > co.validTo) {
+      if (co.status !== "ACTIVE" || effectiveDate < co.validFrom || effectiveDate > co.validTo) {
         if (!seenRowErrors.has(`R4:${rowKey}`)) {
           seenRowErrors.add(`R4:${rowKey}`);
           pushIssue(
             issues,
             ctx.params,
             "R4",
-            `Booking object ${co.code}${co.subCode ? ` / ${co.subCode}` : ""} is closed or inactive for ${line.workDate}.`,
+            `Booking object ${co.code}${co.subCode ? ` / ${co.subCode}` : ""} is closed or inactive for ${effectiveDate}.`,
             { rowKey, date: line.workDate }
           );
         }
@@ -152,46 +277,76 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
     }
 
     // R5: Holiday / Weekend tariff consistency check
-    const year = Number(line.workDate.slice(0, 4));
-    let holidays = yearCache.get(year);
-    if (!holidays) {
-      holidays = getPublicHolidays(year, ctx.country);
-      yearCache.set(year, holidays);
-    }
-    const dow = getDayOfWeekUtc(line.workDate);
-    const holidayName = holidays[line.workDate];
-    if (line.serviceCode === "STD" && (dow === 0 || dow === 6 || holidayName)) {
-      pushIssue(
-        issues,
-        ctx.params,
-        "R5",
-        `Standard weekday rate booked on ${holidayName ? `${holidayName} (${line.workDate})` : `weekend (${line.workDate})`}. Consider SAT or SUN rate.`,
-        { rowKey, date: line.workDate }
-      );
-    } else if (line.serviceCode === "SAT" && dow !== 6) {
-      pushIssue(issues, ctx.params, "R5", `Saturday rate booked on a non-Saturday (${line.workDate}).`, {
-        rowKey,
-        date: line.workDate
-      });
-    } else if (line.serviceCode === "SUN" && dow !== 0 && !holidayName) {
-      pushIssue(issues, ctx.params, "R5", `Sunday/Holiday rate booked on a regular weekday (${line.workDate}).`, {
-        rowKey,
-        date: line.workDate
-      });
+    const r5Date = cp ? correctionEffectiveDate : line.workDate;
+    if (r5Date) {
+      const year = Number(r5Date.slice(0, 4));
+      let holidays = yearCache.get(year);
+      if (!holidays) {
+        holidays = getPublicHolidays(year, ctx.country);
+        yearCache.set(year, holidays);
+      }
+      const dow = getDayOfWeekUtc(r5Date);
+      const holidayName = holidays[r5Date];
+      if (line.serviceCode === "STD" && (dow === 0 || dow === 6 || holidayName)) {
+        pushIssue(
+          issues,
+          ctx.params,
+          "R5",
+          `Standard weekday rate booked on ${holidayName ? `${holidayName} (${r5Date})` : `weekend (${r5Date})`}. Consider SAT or SUN rate.`,
+          { rowKey, date: line.workDate }
+        );
+      } else if (line.serviceCode === "SAT" && dow !== 6) {
+        pushIssue(issues, ctx.params, "R5", `Saturday rate booked on a non-Saturday (${r5Date}).`, {
+          rowKey,
+          date: line.workDate
+        });
+      } else if (line.serviceCode === "SUN" && dow !== 0 && !holidayName) {
+        pushIssue(issues, ctx.params, "R5", `Sunday/Holiday rate booked on a regular weekday (${r5Date}).`, {
+          rowKey,
+          date: line.workDate
+        });
+      }
     }
 
-    dailyTotals.set(line.workDate, round2((dailyTotals.get(line.workDate) ?? 0) + hours));
+    // Bucket by physical effectiveDate so distinct prior months stay separate
+    // while same-month correctionPeriod (cp === ctx.periodYm) cannot bypass the 24h/day ceiling.
+    const effectiveCp = cp && cp !== ctx.periodYm ? cp : null;
+    const bucketKey = effectiveDate;
+    const existingBucket = dailyTotals.get(bucketKey) ?? {
+      workDate: line.workDate,
+      effectiveDate,
+      correctionPeriod: effectiveCp,
+      sum: 0
+    };
+    existingBucket.sum = round2(existingBucket.sum + hours);
+    dailyTotals.set(bucketKey, existingBucket);
   }
 
-  // R3: Daily hours cap
-  for (const [date, sum] of dailyTotals.entries()) {
-    if (sum > ctx.params.maxDailyHours + 0.005) {
+  // R3: Two-tier daily hours cap per physical effectiveDate bucket
+  // Tier 1: Hard physical 24.00 h/day ceiling (ALWAYS ERROR, regardless of ruleModes.R3)
+  // Tier 2: Configurable soft/hard cap (params.maxDailyHours, governed by ruleModes.R3)
+  for (const bucket of dailyTotals.values()) {
+    const label = bucket.correctionPeriod
+      ? `${bucket.workDate} (Correction ${bucket.correctionPeriod})`
+      : bucket.workDate;
+
+    if (bucket.sum > HARD_MAX_DAILY_HOURS + 0.005) {
+      issues.push({
+        rule: "R3",
+        severity: "ERROR",
+        date: bucket.workDate,
+        message: `Daily total on ${label} (${bucket.sum.toFixed(2)} h) exceeds the physical 24.00 h/day limit.`
+      });
+      continue;
+    }
+
+    if (bucket.sum > ctx.params.maxDailyHours + 0.005) {
       pushIssue(
         issues,
         ctx.params,
         "R3",
-        `Daily total on ${date} (${sum.toFixed(2)} h) exceeds the ${ctx.params.maxDailyHours.toFixed(2)} h daily cap.`,
-        { date }
+        `Daily total on ${label} (${bucket.sum.toFixed(2)} h) exceeds the ${ctx.params.maxDailyHours.toFixed(2)} h daily cap.`,
+        { date: bucket.workDate }
       );
     }
   }

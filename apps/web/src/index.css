@@ -46,6 +46,10 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
+.taktsheet-print-portal {
+  display: none;
+}
+
 @media print {
   .no-print {
     display: none !important;
@@ -55,9 +59,31 @@ input[type="number"] {
   }
   body {
     background: white !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-taktsheet > #root {
+    display: none !important;
+  }
+  body.printing-taktsheet > .taktsheet-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: #0f172a !important;
+  }
+  .taktsheet-print-portal thead {
+    display: table-header-group;
+  }
+  .taktsheet-print-portal tr,
+  .taktsheet-print-portal .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
   @page {
     size: A4 landscape;
-    margin: 10mm;
+    margin: 8mm;
   }
 }

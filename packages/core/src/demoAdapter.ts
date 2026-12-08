@@ -1,7 +1,7 @@
 import { computeAccountingNetDelta } from "./deltaExport.js";
 import { proposeWorkingDayCutoffs, shiftPeriodYm } from "./holidays.js";
 import { verifyLicenseKey } from "./licensing.js";
-import { calcBaseHours, calcPoRemaining, calcServiceTotals, calcWeightedHours, round2 } from "./math.js";
+import { calcBaseHours, calcPoRemaining, calcServiceTotals, calcWeightedHours, normalizeCorrectionPeriod, round2 } from "./math.js";
 import { createSeedDataset, DEFAULT_TENANT_ID, type SeedDataset } from "./seed.js";
 import type {
   AdminUnlockCommand,
@@ -11,6 +11,9 @@ import type {
   ApproverEditCommand,
   AuditEvent,
   BootstrapPayload,
+  BulkTimesheetUploadCommand,
+  BulkTimesheetUploadItemResult,
+  BulkTimesheetUploadResult,
   CorrectionRequestCommand,
   CostObject,
   ExportBatch,
@@ -181,7 +184,8 @@ export class DemoStorageAdapter implements StorageAdapter {
         costObjectId: input.costObjectId,
         serviceCode: input.serviceCode,
         hours,
-        note: input.note
+        note: input.note,
+        correctionPeriod: normalizeCorrectionPeriod(input.correctionPeriod)
       });
     }
   }
@@ -194,9 +198,11 @@ export class DemoStorageAdapter implements StorageAdapter {
     const activeLines =
       header.status === "DRAFT" || header.status === "REOPENED"
         ? draftLines
-        : workingLines.length > 0
+        : header.editedByApprover
           ? workingLines
-          : submittedSnapshot;
+          : workingLines.length > 0
+            ? workingLines
+            : submittedSnapshot;
 
     const poBudget =
       this.state.poBudgets.find(
@@ -245,8 +251,24 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async getTimesheet(tenantId: string, userId: string, periodYm: string): Promise<TimesheetDetail> {
-    const header = this.findOrCreateHeader(tenantId, userId, periodYm);
-    return this.buildDetail(header);
+    const existing = this.state.headers.find(
+      (h) => h.tenantId === tenantId && h.userId === userId && h.periodYm === periodYm
+    );
+    if (existing) return this.buildDetail(existing);
+    return this.buildDetail({
+      id: `ts-${userId}-${periodYm}`,
+      tenantId,
+      userId,
+      periodYm,
+      status: "DRAFT",
+      version: 1,
+      submittedAt: null,
+      approvedAt: null,
+      approvedBy: null,
+      lastComment: null,
+      editedByApprover: false,
+      updatedAt: ""
+    });
   }
 
   async listUserMonths(tenantId: string, userId: string, year: number): Promise<TimesheetDetail[]> {
@@ -285,6 +307,7 @@ export class DemoStorageAdapter implements StorageAdapter {
     const prevDetail = await this.getTimesheet(tenantId, userId, prevYm);
     const unique = new Map<string, TimesheetLineInput>();
     for (const l of prevDetail.activeLines) {
+      if (normalizeCorrectionPeriod(l.correctionPeriod)) continue;
       const k = `${l.costObjectId}|${l.serviceCode}`;
       if (!unique.has(k)) {
         unique.set(k, {
@@ -476,6 +499,10 @@ export class DemoStorageAdapter implements StorageAdapter {
     const header = this.findOrCreateHeader(cmd.tenantId, cmd.userId, cmd.periodYm);
     this.assertVersion(header, cmd.expectedVersion);
 
+    if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
+      throw new Error(`Cannot reject timesheet from status ${header.status}. Unapprove first if already Approved.`);
+    }
+
     const detail = this.buildDetail(header);
     const issues = validateTimesheet({
       periodYm: cmd.periodYm,
@@ -546,6 +573,9 @@ export class DemoStorageAdapter implements StorageAdapter {
   async requestCorrection(cmd: CorrectionRequestCommand): Promise<TimesheetDetail> {
     const header = this.findOrCreateHeader(cmd.tenantId, cmd.userId, cmd.periodYm);
     this.assertVersion(header, cmd.expectedVersion);
+    if (header.status !== "RELEASED") {
+      throw new Error("Correction requests can only be filed while a timesheet is Released (awaiting approval).");
+    }
     if (!cmd.comment.trim()) throw new Error("Please describe what needs to be corrected.");
 
     header.status = "CORRECTION_REQ";
@@ -568,15 +598,45 @@ export class DemoStorageAdapter implements StorageAdapter {
       if (!user.active) continue;
       if (filter.orgUnitId && filter.orgUnitId !== "ALL" && user.orgUnitId !== filter.orgUnitId) continue;
 
-      const header = this.state.headers.find(
+      let header = this.state.headers.find(
         (h) => h.tenantId === filter.tenantId && h.userId === user.id && h.periodYm === filter.periodYm
       );
-      if (!header || header.status === "DRAFT" || header.status === "REOPENED") continue;
+
+      if (!filter.includeDrafts) {
+        if (!header || header.status === "DRAFT" || header.status === "REOPENED") continue;
+      } else if (!header) {
+        header = {
+          id: `ts-${user.id}-${filter.periodYm}`,
+          tenantId: filter.tenantId,
+          userId: user.id,
+          periodYm: filter.periodYm,
+          status: "DRAFT",
+          version: 1,
+          submittedAt: null,
+          approvedAt: null,
+          approvedBy: null,
+          lastComment: null,
+          editedByApprover: false,
+          updatedAt: ""
+        };
+      }
 
       if (filter.status === "TO_VALIDATE" && header.status === "APPROVED") continue;
       if (filter.status === "APPROVED" && header.status !== "APPROVED") continue;
+      if (filter.status === "DRAFT" && header.status !== "DRAFT" && header.status !== "REOPENED") continue;
+      if (filter.status === "RELEASED" && header.status !== "RELEASED") continue;
+      if (filter.status === "CORRECTION_REQ" && header.status !== "CORRECTION_REQ") continue;
+      if (filter.status === "REOPENED" && header.status !== "REOPENED") continue;
 
       const detail = this.buildDetail(header);
+      const correctionPeriods = [
+        ...new Set(
+          detail.activeLines
+            .filter((l) => l.hours !== 0 && normalizeCorrectionPeriod(l.correctionPeriod))
+            .map((l) => normalizeCorrectionPeriod(l.correctionPeriod) as string)
+        )
+      ].sort();
+
       const row: ApprovalWorklistRow = {
         headerId: header.id,
         userId: user.id,
@@ -594,7 +654,8 @@ export class DemoStorageAdapter implements StorageAdapter {
         serviceTotals: calcServiceTotals(detail.activeLines, this.state.serviceCodes),
         submittedAt: header.submittedAt,
         lastComment: header.lastComment,
-        editedByApprover: header.editedByApprover
+        editedByApprover: header.editedByApprover,
+        correctionPeriods
       };
 
       if (filter.search?.trim()) {
@@ -772,6 +833,8 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async adminUnlock(cmd: AdminUnlockCommand): Promise<TimesheetDetail> {
+    const reason = (cmd.reason ?? "").trim();
+    if (!reason) throw new Error("A mandatory audit reason is required for Admin override actions.");
     const header = this.findOrCreateHeader(cmd.tenantId, cmd.userId, cmd.periodYm);
     const detail = this.buildDetail(header);
 
@@ -782,7 +845,7 @@ export class DemoStorageAdapter implements StorageAdapter {
       header.approvedBy = null;
       header.version += 1;
       header.updatedAt = nowIso();
-      this.recordAudit("TIMESHEET", header.id, "ADMIN_UNAPPROVE", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
+      this.recordAudit("TIMESHEET", header.id, "ADMIN_UNAPPROVE", cmd.actorId, reason, { periodYm: cmd.periodYm });
     } else if (cmd.action === "UNRELEASE") {
       if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
         throw new Error("Timesheet must be Released or Correction Requested.");
@@ -795,29 +858,195 @@ export class DemoStorageAdapter implements StorageAdapter {
       header.editedByApprover = false;
       header.version += 1;
       header.updatedAt = nowIso();
-      this.recordAudit("TIMESHEET", header.id, "ADMIN_UNRELEASE", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
+      this.recordAudit("TIMESHEET", header.id, "ADMIN_UNRELEASE", cmd.actorId, reason, { periodYm: cmd.periodYm });
     } else if (cmd.action === "FORCE_APPROVE") {
       if (!this.state.systemParameters.allowAdminSuperApprove) {
         throw new Error("Admin Force Approve is disabled in System Parameters.");
+      }
+      if (header.status === "DRAFT" || header.status === "REOPENED") {
+        const draftLines = this.getLayerLines(header.id, "DRAFT");
+        this.replaceLayerLines(header.id, "SUBMITTED_SNAPSHOT", draftLines);
+        this.replaceLayerLines(header.id, "WORKING_APPROVED", draftLines);
+        header.submittedAt = header.submittedAt ?? nowIso();
+        header.editedByApprover = false;
       }
       header.status = "APPROVED";
       header.approvedAt = nowIso();
       header.approvedBy = cmd.actorId;
       header.version += 1;
       header.updatedAt = nowIso();
-      this.recordAudit("TIMESHEET", header.id, "FORCED_PO_BYPASS", cmd.actorId, cmd.reason, { periodYm: cmd.periodYm });
+      this.recordAudit("TIMESHEET", header.id, "FORCED_PO_BYPASS", cmd.actorId, reason, { periodYm: cmd.periodYm });
     } else if (cmd.action === "REPLAY_SNAPSHOT") {
+      if (header.status !== "RELEASED" && header.status !== "CORRECTION_REQ") {
+        throw new Error("Replay Snapshot is only allowed on Released or Correction Requested timesheets.");
+      }
       const snap = this.getLayerLines(header.id, "SUBMITTED_SNAPSHOT");
       if (snap.length === 0) throw new Error("No submitted snapshot exists to replay.");
       this.replaceLayerLines(header.id, "WORKING_APPROVED", snap);
       header.editedByApprover = false;
       header.version += 1;
       header.updatedAt = nowIso();
-      this.recordAudit("TIMESHEET", header.id, "ADMIN_REPLAY_SNAPSHOT", cmd.actorId, cmd.reason, { restoredLines: snap.length });
+      this.recordAudit("TIMESHEET", header.id, "ADMIN_REPLAY_SNAPSHOT", cmd.actorId, reason, { restoredLines: snap.length });
+    } else {
+      throw new Error(`Unsupported admin unlock action "${String(cmd.action)}".`);
     }
 
     this.persist();
     return this.buildDetail(header);
+  }
+
+  async bulkUploadTimesheets(cmd: BulkTimesheetUploadCommand): Promise<BulkTimesheetUploadResult> {
+    if (!Array.isArray(cmd.items) || cmd.items.length === 0) {
+      throw new Error("No timesheet items provided for bulk upload.");
+    }
+
+    const seenKeys = new Set<string>();
+    const userMap = new Map(this.state.users.map((u) => [u.id, u]));
+    const planned: {
+      item: BulkTimesheetUploadCommand["items"][number];
+      user: User;
+      skip: boolean;
+      existingStatus?: TimesheetHeader["status"];
+    }[] = [];
+
+    // Phase 1: Validate every non-skipped consultant-month atomically before mutating state
+    for (const item of cmd.items) {
+      if (!Array.isArray(item.lines)) {
+        throw new Error(`Invalid lines array for user "${item.userId}" (${item.periodYm}).`);
+      }
+      const dupKey = `${item.userId}|${item.periodYm}`;
+      if (seenKeys.has(dupKey)) {
+        throw new Error(`Duplicate bulk upload item for user "${item.userId}" in period ${item.periodYm}.`);
+      }
+      seenKeys.add(dupKey);
+
+      const user = userMap.get(item.userId);
+      if (!user) {
+        throw new Error(`Unknown user ID "${item.userId}" in bulk upload.`);
+      }
+      if (!user.active) {
+        throw new Error(`User ${user.fullName} (${user.externalEmpId}) is inactive and cannot receive bulk timesheet uploads.`);
+      }
+
+      const existingHeader = this.state.headers.find(
+        (h) => h.tenantId === cmd.tenantId && h.userId === item.userId && h.periodYm === item.periodYm
+      );
+
+      if (
+        existingHeader &&
+        (existingHeader.status === "APPROVED" ||
+          existingHeader.status === "RELEASED" ||
+          existingHeader.status === "CORRECTION_REQ")
+      ) {
+        if (cmd.skipLockedMonths) {
+          planned.push({ item, user, skip: true, existingStatus: existingHeader.status });
+          continue;
+        }
+        throw new Error(
+          `Timesheet for ${user.fullName} (${item.periodYm}) is locked (${existingHeader.status}). Enable Skip Locked Months or unlock it first.`
+        );
+      }
+
+      const poBudget =
+        this.state.poBudgets.find(
+          (b) => b.tenantId === cmd.tenantId && b.userId === item.userId && b.periodYm === item.periodYm
+        ) ?? null;
+      const periodCutoff =
+        this.state.periodCutoffs.find((c) => c.tenantId === cmd.tenantId && c.periodYm === item.periodYm) ?? null;
+
+      const issues = validateTimesheet({
+        periodYm: item.periodYm,
+        todayIso: todayIso(),
+        role: "ADMIN",
+        action: cmd.targetAction === "SAVE_AND_RELEASE" ? "RELEASE" : "SAVE_DRAFT",
+        lines: item.lines,
+        costObjects: this.state.costObjects,
+        serviceCodes: this.state.serviceCodes,
+        periodCutoff,
+        poBudget,
+        params: this.state.systemParameters,
+        country: this.state.tenant.holidayCountry
+      });
+
+      if (hasBlockingErrors(issues)) {
+        throw new ValidationFailedError(
+          issues.map((i) => ({
+            ...i,
+            message: `[${user.externalEmpId} / ${item.periodYm}] ${i.message}`
+          }))
+        );
+      }
+
+      planned.push({ item, user, skip: false });
+    }
+
+    // Phase 2: Commit all non-skipped items and write AuditEvents
+    const results: BulkTimesheetUploadItemResult[] = [];
+    let importedCount = 0;
+    let skippedCount = 0;
+
+    for (const p of planned) {
+      if (p.skip) {
+        skippedCount++;
+        results.push({
+          userId: p.user.id,
+          externalEmpId: p.user.externalEmpId,
+          employeeName: p.user.fullName,
+          periodYm: p.item.periodYm,
+          status: "SKIPPED_LOCKED",
+          resultingStatus: p.existingStatus,
+          lineCount: p.item.lines.filter((l) => round2(l.hours) !== 0).length,
+          baseHours: calcBaseHours(p.item.lines),
+          weightedHours: calcWeightedHours(p.item.lines, this.state.serviceCodes),
+          message: `Skipped locked timesheet (${p.existingStatus}).`
+        });
+        continue;
+      }
+
+      const header = this.findOrCreateHeader(cmd.tenantId, p.user.id, p.item.periodYm);
+      const nonZeroLines = p.item.lines.filter((l) => round2(l.hours) !== 0);
+      const baseHours = calcBaseHours(nonZeroLines);
+      const weightedHours = calcWeightedHours(nonZeroLines, this.state.serviceCodes);
+
+      this.replaceLayerLines(header.id, "DRAFT", nonZeroLines);
+      if (cmd.targetAction === "SAVE_AND_RELEASE") {
+        this.replaceLayerLines(header.id, "SUBMITTED_SNAPSHOT", nonZeroLines);
+        this.replaceLayerLines(header.id, "WORKING_APPROVED", nonZeroLines);
+        header.status = "RELEASED";
+        header.submittedAt = nowIso();
+        header.editedByApprover = false;
+      } else {
+        header.status = "DRAFT";
+      }
+      header.version += 1;
+      header.updatedAt = nowIso();
+
+      this.recordAudit(
+        "TIMESHEET",
+        header.id,
+        cmd.targetAction === "SAVE_AND_RELEASE" ? "BULK_UPLOAD_RELEASED" : "BULK_UPLOAD_DRAFT",
+        cmd.actorId,
+        `Bulk CSV/Excel upload (${nonZeroLines.length} lines, ${baseHours.toFixed(2)} h)`,
+        { periodYm: p.item.periodYm, lineCount: nonZeroLines.length, baseHours, weightedHours }
+      );
+
+      importedCount++;
+      results.push({
+        userId: p.user.id,
+        externalEmpId: p.user.externalEmpId,
+        employeeName: p.user.fullName,
+        periodYm: p.item.periodYm,
+        status: "IMPORTED",
+        resultingStatus: header.status,
+        lineCount: nonZeroLines.length,
+        baseHours,
+        weightedHours,
+        message: cmd.targetAction === "SAVE_AND_RELEASE" ? "Imported & Released" : "Imported as Draft"
+      });
+    }
+
+    this.persist();
+    return { importedCount, skippedCount, failedCount: 0, results };
   }
 
   async previewAccountingExport(tenantId: string, periodYm: string): Promise<ExportBatchLine[]> {
@@ -881,7 +1110,33 @@ export class DemoStorageAdapter implements StorageAdapter {
 
   // --- v0.2.0 Master Data, Branding & Licensing ---
 
+  private validateBranding(branding: Tenant["branding"]): void {
+    if (!/^#[0-9a-fA-F]{6}$/.test(branding.primaryColor)) {
+      throw new Error("Primary brand color must be a valid 6-digit hex color (e.g. #025DA4).");
+    }
+    if (branding.logoDataUrl) {
+      if (branding.logoDataUrl.length > 720_000) {
+        throw new Error("Logo data URL exceeds maximum allowed size (512 KB).");
+      }
+      const safeImagePrefix = /^data:image\/(png|jpeg|webp|svg\+xml);base64,/i.test(branding.logoDataUrl);
+      if (!safeImagePrefix) {
+        throw new Error("Logo must be a base64 PNG, JPG, WebP, or SVG data URL.");
+      }
+      if (/^data:image\/svg\+xml;base64,/i.test(branding.logoDataUrl)) {
+        const b64 = branding.logoDataUrl.split(",")[1] ?? "";
+        const decoded =
+          typeof globalThis.atob === "function"
+            ? globalThis.atob(b64)
+            : Buffer.from(b64, "base64").toString("utf8");
+        if (/<script[\s>]|on\w+\s*=|javascript:/i.test(decoded)) {
+          throw new Error("SVG logos containing scripts or event handlers are not permitted.");
+        }
+      }
+    }
+  }
+
   async updateTenant(_tenantId: string, update: TenantUpdateCommand, actorId: string): Promise<Tenant> {
+    this.validateBranding(update.branding);
     this.state.tenant = clone({
       ...this.state.tenant,
       name: update.name.trim() || this.state.tenant.name,
@@ -898,7 +1153,7 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async upsertOrgUnit(orgUnit: OrgUnit, actorId: string): Promise<OrgUnit> {
-    const id = orgUnit.id || `org-${Date.now()}`;
+    const id = orgUnit.id || `org-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const record: OrgUnit = { ...orgUnit, id, tenantId: this.state.tenant.id };
     const idx = this.state.orgUnits.findIndex((o) => o.id === id);
     if (idx >= 0) this.state.orgUnits[idx] = record;
@@ -915,8 +1170,14 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async upsertUser(user: User, actorId: string): Promise<User> {
-    const id = user.id || `u-${Date.now()}`;
-    const record: User = { ...user, id, tenantId: this.state.tenant.id };
+    const id = user.id || `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const record: User = { ...user, id, email: user.email.trim().toLowerCase(), tenantId: this.state.tenant.id };
+    const dupEmail = this.state.users.find((u) => u.id !== id && u.email.toLowerCase() === record.email);
+    if (dupEmail) throw new Error(`Another user already uses email "${record.email}".`);
+    const dupEmp = this.state.users.find(
+      (u) => u.id !== id && u.externalEmpId.trim().toUpperCase() === record.externalEmpId.trim().toUpperCase()
+    );
+    if (dupEmp) throw new Error(`Another user already uses Employee ID "${record.externalEmpId}".`);
     const idx = this.state.users.findIndex((u) => u.id === id);
     if (idx >= 0) this.state.users[idx] = record;
     else this.state.users.push(record);
@@ -929,7 +1190,7 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async upsertCostObject(costObject: CostObject, actorId: string): Promise<CostObject> {
-    const id = costObject.id || `co-${Date.now()}`;
+    const id = costObject.id || `co-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const record: CostObject = { ...costObject, id, tenantId: this.state.tenant.id };
     const idx = this.state.costObjects.findIndex((c) => c.id === id);
     if (idx >= 0) this.state.costObjects[idx] = record;
@@ -940,12 +1201,14 @@ export class DemoStorageAdapter implements StorageAdapter {
   }
 
   async upsertServiceCode(serviceCode: ServiceCode, actorId: string): Promise<ServiceCode> {
-    const id = serviceCode.id || `sc-${serviceCode.code.toLowerCase()}-${Date.now()}`;
+    const code = serviceCode.code.toUpperCase().trim();
+    const existingByCode = this.state.serviceCodes.find((s) => s.code === code);
+    const id = serviceCode.id || existingByCode?.id || `sc-${code.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const record: ServiceCode = {
       ...serviceCode,
       id,
       tenantId: this.state.tenant.id,
-      code: serviceCode.code.toUpperCase().trim(),
+      code,
       poWeight: round2(serviceCode.poWeight)
     };
     const idx = this.state.serviceCodes.findIndex((s) => s.id === id || s.code === record.code);

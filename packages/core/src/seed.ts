@@ -47,7 +47,7 @@ export function createDefaultSystemParameters(actorId = "system"): SystemParamet
     allowApproverUnapprove: true,
     allowAdminSuperApprove: false,
     lowPoWarnHours: 24,
-    maxDailyHours: 24,
+    maxDailyHours: 12,
     noPoPolicy: "WARN_NO_PO",
     ruleModes: {
       R1: "ERROR",
@@ -302,7 +302,8 @@ export function createSeedDataset(): SeedDataset {
     workDate: string,
     costObjectId: string,
     serviceCode: string,
-    hours: number
+    hours: number,
+    correctionPeriod?: string | null
   ) => {
     lines.push({
       id: `ln-${lineSeq++}`,
@@ -311,7 +312,8 @@ export function createSeedDataset(): SeedDataset {
       workDate,
       costObjectId,
       serviceCode,
-      hours
+      hours,
+      correctionPeriod: correctionPeriod ?? null
     });
   };
 
@@ -336,6 +338,8 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hElenaDec, "DRAFT", d, "co-2", "STD", 2);
   }
   pushLine(hElenaDec, "DRAFT", "2026-12-05", "co-2", "SAT", 4);
+  // Seed 1 realistic prior-month correction line so first-time demo visitors see Corr. Nov 2026 out of the box
+  pushLine(hElenaDec, "DRAFT", "2026-12-03", "co-2", "STD", 4, "202611");
 
   // 2. Elena - Nov 2026 (APPROVED, exported in Batch 1)
   const hElenaNov = "ts-u-cons-1-202611";
@@ -451,6 +455,10 @@ export function createSeedDataset(): SeedDataset {
     pushLine(hAmiraNov, "SUBMITTED_SNAPSHOT", d, "co-4", "STD", 8);
     pushLine(hAmiraNov, "WORKING_APPROVED", d, "co-4", "STD", 8);
   }
+  // Seed 1 prior-month correction line in Approvals worklist (Oct 26 2026 = Monday)
+  pushLine(hAmiraNov, "DRAFT", "2026-11-26", "co-4", "STD", 4, "202610");
+  pushLine(hAmiraNov, "SUBMITTED_SNAPSHOT", "2026-11-26", "co-4", "STD", 4, "202610");
+  pushLine(hAmiraNov, "WORKING_APPROVED", "2026-11-26", "co-4", "STD", 4, "202610");
   pushLine(hAmiraNov, "SUBMITTED_SNAPSHOT", "2026-11-19", "co-4", "NGT", 4);
   pushLine(hAmiraNov, "WORKING_APPROVED", "2026-11-19", "co-4", "NGT", 4);
   pushLine(hAmiraNov, "SUBMITTED_SNAPSHOT", "2026-11-21", "co-4", "ONC", 8);

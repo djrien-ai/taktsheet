@@ -9,6 +9,8 @@ import {
   type AuditEvent,
   type AuthSession,
   type BootstrapPayload,
+  type BulkTimesheetUploadCommand,
+  type BulkTimesheetUploadResult,
   type CorrectionRequestCommand,
   type CostObject,
   type ExportBatch,
@@ -35,10 +37,14 @@ import {
 } from "@taktsheet/core";
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(init?.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...(init?.headers as Record<string, string> | undefined)
+  };
   const res = await fetch(url, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    ...init
+    ...init,
+    headers
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -117,6 +123,7 @@ export class HttpApiAdapter implements StorageAdapter {
     if (filter.orgUnitId) q.set("orgUnitId", filter.orgUnitId);
     if (filter.status) q.set("status", filter.status);
     if (filter.search) q.set("search", filter.search);
+    if (filter.includeDrafts) q.set("includeDrafts", "true");
     return reqJson(`/api/approvals?${q.toString()}`);
   }
 
@@ -149,6 +156,10 @@ export class HttpApiAdapter implements StorageAdapter {
 
   async adminUnlock(cmd: AdminUnlockCommand): Promise<TimesheetDetail> {
     return reqJson("/api/admin/unlock", { method: "POST", body: JSON.stringify(cmd) });
+  }
+
+  async bulkUploadTimesheets(cmd: BulkTimesheetUploadCommand): Promise<BulkTimesheetUploadResult> {
+    return reqJson("/api/admin/timesheets/bulk-upload", { method: "POST", body: JSON.stringify(cmd) });
   }
 
   async previewAccountingExport(_t: string, periodYm: string): Promise<ExportBatchLine[]> {

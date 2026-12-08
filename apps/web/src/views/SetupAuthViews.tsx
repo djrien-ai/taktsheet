@@ -207,7 +207,7 @@ export function ProductionLoginView({ onLogin }: LoginProps) {
       <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-slate-800 bg-white shadow-2xl">
         <div className="bg-slate-900 px-6 py-5 text-white">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#025DA4] text-xs font-black">TS</div>
+            <div className="btn-brand flex h-9 w-9 items-center justify-center rounded-xl text-xs font-black">TS</div>
             <div>
               <h1 className="text-base font-bold">Sign in to TaktSheet</h1>
               <p className="text-xs text-slate-400">Enterprise PO &amp; Contractor Time Governance</p>

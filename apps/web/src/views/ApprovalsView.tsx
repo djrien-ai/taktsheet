@@ -1,5 +1,6 @@
 import {
   DEFAULT_TENANT_ID,
+  formatCompactHours,
   round2,
   shiftPeriodYm,
   type ApprovalWorklistRow,
@@ -22,7 +23,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { InspectionModal } from "../components/InspectionModal";
-import { formatHours, formatPeriodLabel, StatusBadge } from "../components/StatusBadge";
+import { formatCorrectionShort, formatHours, formatPeriodLabel, StatusBadge } from "../components/StatusBadge";
 
 interface Props {
   adapter: StorageAdapter;
@@ -33,6 +34,7 @@ interface Props {
   onChangePeriod: (ym: string) => void;
   onOpenApproverEdit: (userId: string, periodYm: string) => void;
   onPendingCountChange?: (count: number) => void;
+  isDemoMode?: boolean;
   onToast: (msg: string, tone?: "success" | "error" | "info") => void;
 }
 
@@ -45,6 +47,7 @@ export function ApprovalsView({
   onChangePeriod,
   onOpenApproverEdit,
   onPendingCountChange,
+  isDemoMode = false,
   onToast
 }: Props) {
   const [rows, setRows] = useState<ApprovalWorklistRow[]>([]);
@@ -60,19 +63,30 @@ export function ApprovalsView({
   const [rejectTargets, setRejectTargets] = useState<ApprovalWorklistRow[]>([]);
   const [rejectComment, setRejectComment] = useState("");
 
+  const activeTariffCols = useMemo(
+    () => bootstrap.serviceCodes.filter((s) => s.active).slice(0, 5),
+    [bootstrap.serviceCodes]
+  );
+
   const loadWorklist = useCallback(async () => {
     setBusy(true);
     try {
-      const data = await adapter.listApprovals({
-        tenantId: DEFAULT_TENANT_ID,
-        periodYm,
-        orgUnitId,
-        status: statusFilter,
-        search
-      });
+      const [data, unfiltered] = await Promise.all([
+        adapter.listApprovals({
+          tenantId: DEFAULT_TENANT_ID,
+          periodYm,
+          orgUnitId,
+          status: statusFilter,
+          search
+        }),
+        adapter.listApprovals({
+          tenantId: DEFAULT_TENANT_ID,
+          periodYm
+        })
+      ]);
       setRows(data);
       setSelectedIds(new Set());
-      onPendingCountChange?.(data.filter((r) => r.status !== "APPROVED").length);
+      onPendingCountChange?.(unfiltered.filter((r) => r.status !== "APPROVED").length);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Failed to load approval worklist", "error");
     } finally {
@@ -83,6 +97,18 @@ export function ApprovalsView({
   useEffect(() => {
     void loadWorklist();
   }, [loadWorklist]);
+
+  useEffect(() => {
+    if (!rejectModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setRejectModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [rejectModalOpen]);
 
   const kpis = useMemo(() => {
     const openCount = rows.filter((r) => r.status !== "APPROVED").length;
@@ -113,9 +139,13 @@ export function ApprovalsView({
   };
 
   const openInspect = async (row: ApprovalWorklistRow, tab: "MATRIX" | "DIFF" = "MATRIX") => {
-    const d = await adapter.getTimesheet(DEFAULT_TENANT_ID, row.userId, row.periodYm);
-    setInspectInitialTab(tab);
-    setInspectDetail(d);
+    try {
+      const d = await adapter.getTimesheet(DEFAULT_TENANT_ID, row.userId, row.periodYm);
+      setInspectInitialTab(tab);
+      setInspectDetail(d);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Failed to load timesheet details", "error");
+    }
   };
 
   const handleBatchApprove = async (targets: ApprovalWorklistRow[]) => {
@@ -319,17 +349,24 @@ export function ApprovalsView({
             <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
               <tr>
                 <th className="w-10 px-4 py-2.5 text-center">
-                  <input type="checkbox" checked={rows.length > 0 && selectedIds.size === rows.length} onChange={toggleAll} className="rounded" />
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible timesheets"
+                    checked={rows.length > 0 && selectedIds.size === rows.length}
+                    onChange={toggleAll}
+                    className="rounded"
+                  />
                 </th>
                 <th className="px-3 py-2.5 font-semibold">Consultant</th>
                 <th className="px-3 py-2.5 font-semibold">Team</th>
                 <th className="px-2.5 py-2.5 text-right font-semibold">Raw</th>
                 <th className="px-2.5 py-2.5 text-right font-semibold">Weighted</th>
                 <th className="px-2.5 py-2.5 text-right font-semibold">PO Left</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[10px]">STD</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[10px]">SAT</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[10px]">NGT</th>
-                <th className="px-2 py-2.5 text-right font-mono text-[10px]">ONC</th>
+                {activeTariffCols.map((sc) => (
+                  <th key={sc.code} className="px-2 py-2.5 text-right font-mono text-[10px]" title={`${sc.label} (${sc.poWeight}x)`}>
+                    {sc.code}
+                  </th>
+                ))}
                 <th className="px-3 py-2.5 font-semibold">Status</th>
                 <th className="px-4 py-2.5 text-right font-semibold">Inspect</th>
               </tr>
@@ -337,8 +374,13 @@ export function ApprovalsView({
             <tbody className="divide-y divide-slate-100">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="px-5 py-12 text-center text-sm text-slate-500">
-                    No submitted timesheets for {formatPeriodLabel(periodYm)}. Switch to <strong>November 2026</strong> to explore the Approval &amp; Dual-Snapshot Audit Diff demo.
+                  <td colSpan={8 + activeTariffCols.length} className="px-5 py-12 text-center text-sm text-slate-500">
+                    No submitted timesheets for {formatPeriodLabel(periodYm)}.
+                    {isDemoMode && (
+                      <>
+                        {" "}Switch to <strong>November 2026</strong> to explore the Approval &amp; Dual-Snapshot Audit Diff demo.
+                      </>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -348,10 +390,27 @@ export function ApprovalsView({
                   return (
                     <tr key={r.headerId} className="group hover:bg-slate-50/80">
                       <td className="px-4 py-3 text-center">
-                        <input type="checkbox" checked={selectedIds.has(r.headerId)} onChange={() => toggleSelect(r.headerId)} className="rounded" />
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${r.employeeName}`}
+                          checked={selectedIds.has(r.headerId)}
+                          onChange={() => toggleSelect(r.headerId)}
+                          className="rounded"
+                        />
                       </td>
                       <td className="px-3 py-3">
-                        <div className="font-semibold text-slate-900">{r.employeeName}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">{r.employeeName}</span>
+                          {r.correctionPeriods?.map((cp) => (
+                            <span
+                              key={cp}
+                              className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"
+                              title={`Includes prior-month correction lines for ${formatPeriodLabel(cp)}`}
+                            >
+                              {formatCorrectionShort(cp)}
+                            </span>
+                          ))}
+                        </div>
                         <div className="font-mono text-[11px] text-slate-400">{r.externalEmpId}</div>
                         {r.lastComment && (
                           <div className="mt-0.5 max-w-[260px] truncate text-[11px] text-amber-700" title={r.lastComment}>
@@ -376,16 +435,19 @@ export function ApprovalsView({
                           "-"
                         )}
                       </td>
-                      {(["STD", "SAT", "NGT", "ONC"] as const).map((code) => (
-                        <td
-                          key={code}
-                          className={`tabular-nums px-2 py-3 text-right ${
-                            (r.serviceTotals[code] ?? 0) > 0 ? "font-semibold text-slate-700" : "text-slate-300"
-                          }`}
-                        >
-                          {(r.serviceTotals[code] ?? 0) > 0 ? r.serviceTotals[code].toFixed(0) : "·"}
-                        </td>
-                      ))}
+                      {activeTariffCols.map((sc) => {
+                        const val = r.serviceTotals[sc.code] ?? 0;
+                        return (
+                          <td
+                            key={sc.code}
+                            className={`tabular-nums px-2 py-3 text-right ${
+                              val > 0 ? "font-semibold text-slate-700" : "text-slate-300"
+                            }`}
+                          >
+                            {val > 0 ? formatCompactHours(val) : "·"}
+                          </td>
+                        );
+                      })}
                       <td className="px-3 py-3">
                         <StatusBadge status={r.status} editedByApprover={r.editedByApprover} />
                       </td>
@@ -395,6 +457,7 @@ export function ApprovalsView({
                             <button
                               type="button"
                               onClick={() => onOpenApproverEdit(r.userId, r.periodYm)}
+                              aria-label={`Edit ${r.employeeName} in Approver Edit Mode`}
                               className="rounded-lg p-1.5 text-purple-700 hover:bg-purple-50"
                               title="Edit in Approver Edit Mode"
                             >
@@ -442,6 +505,8 @@ export function ApprovalsView({
         costObjects={bootstrap.costObjects}
         serviceCodes={bootstrap.serviceCodes}
         country={bootstrap.tenant.holidayCountry}
+        lowPoWarnHours={bootstrap.systemParameters.lowPoWarnHours}
+        hasWhiteLabel={bootstrap.licenseStatus.unlockedFeatures.includes("WHITE_LABEL")}
         onClose={() => setInspectDetail(null)}
         onEditAsLead={
           inspectDetail
@@ -475,8 +540,17 @@ export function ApprovalsView({
 
       {/* Reject Modal */}
       {rejectModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setRejectModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Send back timesheets"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <h3 className="text-sm font-semibold text-slate-900">Send Back ({rejectTargets.length} selected)</h3>
             <p className="mt-1 text-xs text-slate-500">Mandatory comment (Rule R7). Working hours are copied back to Draft so nothing is lost.</p>
             <textarea

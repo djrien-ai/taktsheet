@@ -86,7 +86,8 @@ export function getCommunityLicenseStatus(activeSeats = 0): LicenseStatus {
 export async function verifyLicenseKey(
   rawKey: string | null | undefined,
   activeSeats = 0,
-  nowIsoDate = new Date().toISOString().slice(0, 10)
+  nowIsoDate = new Date().toISOString().slice(0, 10),
+  publicKeySpkiB64 = BOHAN_ED25519_PUBLIC_KEY_SPKI_B64
 ): Promise<LicenseStatus> {
   const trimmed = (rawKey ?? "").trim();
   if (!trimmed) {
@@ -111,7 +112,7 @@ export async function verifyLicenseKey(
   const [, payloadB64Url, sigB64Url] = parts;
 
   try {
-    const spkiBytes = base64ToBytes(BOHAN_ED25519_PUBLIC_KEY_SPKI_B64);
+    const spkiBytes = base64ToBytes(publicKeySpkiB64);
     const pubKey = await globalThis.crypto.subtle.importKey(
       "spki",
       toArrayBuffer(spkiBytes),
@@ -142,7 +143,9 @@ export async function verifyLicenseKey(
       };
     }
 
-    const payload = JSON.parse(bytesToUtf8(base64ToBytes(payloadB64Url))) as LicensePayload;
+    const parsed = JSON.parse(bytesToUtf8(base64ToBytes(payloadB64Url))) as LicensePayload;
+    const features = Array.isArray(parsed.features) ? parsed.features : [];
+    const payload: LicensePayload = { ...parsed, features };
     const isExpired = Boolean(payload.expiresAt && nowIsoDate > payload.expiresAt);
     const overSeats = Boolean(payload.maxSeats > 0 && activeSeats > payload.maxSeats);
 

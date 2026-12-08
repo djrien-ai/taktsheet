@@ -38,12 +38,33 @@ Before consultants start booking time, populate your four Master Data entities i
 
 ---
 
-## 5. Accounting Net-Delta Exports & Overrides
-- **Net-Delta Export (`FinOps -> Net-Delta Exports`):** Select a period and review pending unexported lines (`REGULAR`, `ADJUSTMENT`, `REVERSAL`). Click **Commit & Download CSV** to record an immutable export batch and download the ERP-ready CSV.
-- **Unlock & Snapshot Replay (`FinOps -> Unlock & Replay`):** If an already-approved and exported month must be corrected, run **Unapprove** with a mandatory audit reason. After the Team Lead edits and re-approves, the next accounting export posts **only the exact net delta** so payroll and billing never double-count hours.
-- **Replay Snapshot:** Restores a Team Lead's working copy cleanly from the consultant's immutable `SUBMITTED_SNAPSHOT`.
+## 5. Timesheet Operations, Bulk CSV / Excel Upload & Overrides (`FinOps -> Operations & Upload`)
+
+### Live Consultant Timesheets Table & Audited Overrides
+- Select any accounting period dynamically from your configured Period Cutoffs (sorted newest first, defaulting to November 2026 in demo mode or the latest open period in production).
+- Filter consultants by status (`All`, `Approved`, `Released`, `Corr. Req`, `Reopened`, `Draft`) or search by name, employee ID, or team. Prior-month correction badges (`Corr. Oct`, `Corr. Nov`), base/weighted hours, and PO remaining appear inline.
+- Execute 1-click actions directly from each row (every privileged override requires an explicit, non-empty audit reason):
+  - **Inspect:** Open the slide-over 31-day matrix and Audit Diff drawer, with both **External-Safe PDF** and **Internal Detailed PDF** A4 Landscape print modes.
+  - **Unapprove:** Returns an `APPROVED` timesheet to `RELEASED` with a mandatory audit reason.
+  - **Unrelease:** Returns a `RELEASED` or `CORRECTION_REQ` timesheet to consultant `DRAFT` with a mandatory audit reason.
+  - **Replay Snapshot:** Shown on Lead-edited `RELEASED`/`CORRECTION_REQ` timesheets to restore the working copy cleanly from the consultant's immutable `SUBMITTED_SNAPSHOT`.
+  - **Force Approve:** Available when *Admin Force Approve* is enabled in Governance Rules to bypass PO cap (`R6`) with mandatory audit logging.
+
+### Bulk Upload Timesheets (CSV / Excel) & Template Downloads
+1. Click **Daily CSV Template** or **Matrix CSV Template** to download an Excel-friendly UTF-8 CSV file with ready-to-use headers and sample rows:
+   - **Daily Template:** `EmployeeID ; Date (YYYY-MM-DD, DD/MM/YYYY, or DD.MM.YYYY) ; CostObjectCode ; Tariff ; Hours ; CorrectionPeriod (optional YYYYMM)`
+   - **Monthly Matrix Template:** `EmployeeID ; Period (YYYYMM) ; CostObjectCode ; Tariff ; CorrectionPeriod (optional) ; D01 ; D02 ; ... ; D31`
+2. Click **Bulk Upload Timesheets (CSV / Excel)** and upload a UTF-8 `.csv`/`.txt`/`.tsv` file or paste directly from Microsoft Excel (binary `.xlsx`/`.xls` files should be saved as UTF-8 CSV or pasted directly). TaktSheet auto-detects TAB, semicolon (`;`), and comma (`,`) delimiters, strips UTF-8 BOMs, converts EU comma decimals (`7,50`) and `hh:mm` (`7:30`, `7u52`, `7h30m`), and groups lines by `(Consultant, Period)`.
+3. Choose **Save as Draft** or **Save & Release**, and toggle **Skip Locked Months** to skip already-approved or already-released consultant-months instead of aborting the batch.
+4. Review the live dry-run preview table (line counts, total hours, correction badges, and any errors/warnings) and click **Commit** to run full server-side validation (`validateTimesheet`, including the hard 24h daily ceiling and PO caps) atomically with an immutable `AuditEvent` per imported timesheet.
 
 ---
 
-## 6. Activating a Bohan VOF Commercial License (`Administration -> License & Plan`)
+## 6. Accounting Net-Delta Exports & Governance Rules
+- **Net-Delta Export (`FinOps -> Net-Delta Exports`):** Select a period and review pending unexported lines (`REGULAR`, `ADJUSTMENT`, `REVERSAL`), including any prior-month `CorrectionPeriod` attribution. Click **Commit & Download CSV** to record an immutable export batch and download the ERP-ready CSV (with the `CorrectionPeriod` column).
+- **Two-Tier Daily Hours Cap (`R3`):** Even when `R3` is configured as `WARNING` or `OFF` for your soft daily limit (default `12 h/day`), TaktSheet always enforces a hard physical `24.00 h/day` blocking ceiling per `(workDate, correctionPeriod)` bucket.
+
+---
+
+## 7. Activating a Bohan VOF Commercial License (`Administration -> License & Plan`)
 Paste your signed `TAKTSHEET-V1...` key (or set `TAKTSHEET_LICENSE_KEY` in `.env`) and click **Verify & Activate Key**. Verification runs 100% offline via Ed25519 cryptography.

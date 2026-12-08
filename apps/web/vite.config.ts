@@ -8,7 +8,8 @@ export default defineConfig(({ mode }) => {
     base: isPages ? "/taktsheet/" : "/",
     plugins: [react(), tailwindcss()],
     define: {
-      __TAKTSHEET_DEMO_ONLY__: JSON.stringify(isPages)
+      __TAKTSHEET_DEMO_ONLY__: JSON.stringify(isPages),
+      __TAKTSHEET_VERSION__: JSON.stringify("0.3.0")
     },
     server: {
       port: 5173,

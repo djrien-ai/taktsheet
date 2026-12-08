@@ -7,6 +7,7 @@ import {
   type StorageAdapter
 } from "@taktsheet/core";
 import {
+  AlertTriangle,
   Award,
   CalendarDays,
   CalendarPlus,
@@ -18,13 +19,16 @@ import {
   Database,
   Download,
   Github,
+  Info,
   LogOut,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
   RotateCcw,
   Settings2,
-  Unlock
+  Sparkles,
+  Unlock,
+  X
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { resolveStorageAdapter } from "./adapters/createAdapter";
@@ -37,6 +41,9 @@ import { ConsultantView } from "./views/ConsultantView";
 import { LicenseView } from "./views/LicenseView";
 import { MasterDataView } from "./views/MasterDataView";
 import { FirstRunSetupView, ProductionLoginView } from "./views/SetupAuthViews";
+
+declare const __TAKTSHEET_VERSION__: string;
+const APP_VERSION = typeof __TAKTSHEET_VERSION__ !== "undefined" ? __TAKTSHEET_VERSION__ : "0.3.0";
 
 type NavRoute =
   | "TIMESHEET"
@@ -78,6 +85,13 @@ export function App() {
   const [approvalsPeriod, setApprovalsPeriod] = useState("202611");
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(4);
   const [approverEditTarget, setApproverEditTarget] = useState<{ userId: string; periodYm: string } | null>(null);
+  const [demoBannerDismissed, setDemoBannerDismissed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem("taktsheet_demo_tour_dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -202,6 +216,7 @@ export function App() {
         { id: "nav-po", group: "FinOps", label: "PO Budgets & Bulk Excel Paste", onRun: () => { setApproverEditTarget(null); setRoute("PO_BUDGETS"); } },
         { id: "nav-exp", group: "FinOps", label: "Accounting Net-Delta Export", onRun: () => { setApproverEditTarget(null); setRoute("EXPORTS"); } },
         { id: "nav-cut", group: "FinOps", label: "Period Deadlines & Holidays", onRun: () => { setApproverEditTarget(null); setRoute("CUTOFFS"); } },
+        { id: "nav-unl", group: "FinOps", label: "Operations, Unlock & Bulk CSV Timesheet Upload", hint: "CSV / Replay", onRun: () => { setApproverEditTarget(null); setRoute("UNLOCK"); } },
         { id: "nav-md", group: "Admin", label: "Master Data (Users, Teams, Objects, Tariffs)", onRun: () => { setApproverEditTarget(null); setRoute("MASTER_DATA"); } },
         { id: "nav-br", group: "Admin", label: "Branding, Logo & Color Theme", onRun: () => { setApproverEditTarget(null); setRoute("BRANDING"); } },
         { id: "nav-par", group: "Admin", label: "Governance Rules (R1..R9) & Audit Log", onRun: () => { setApproverEditTarget(null); setRoute("PARAMS"); } },
@@ -253,7 +268,7 @@ export function App() {
               { id: "PO_BUDGETS" as NavRoute, label: "PO Budgets", icon: ClipboardPaste },
               { id: "EXPORTS" as NavRoute, label: "Net-Delta Exports", icon: Download },
               { id: "CUTOFFS" as NavRoute, label: "Period Deadlines", icon: CalendarPlus },
-              { id: "UNLOCK" as NavRoute, label: "Unlock & Replay", icon: Unlock }
+              { id: "UNLOCK" as NavRoute, label: "Operations & Upload", icon: Unlock }
             ]
           },
           {
@@ -283,7 +298,11 @@ export function App() {
       >
         {/* Top Workspace Identity */}
         <div className="flex flex-col overflow-hidden">
-          <div className={`flex items-center justify-between px-3.5 py-4 ${isDarkSidebar ? "border-b border-slate-800/80" : "border-b border-slate-100"}`}>
+          <div
+            className={`flex ${
+              sidebarCollapsed ? "flex-col items-center gap-2 px-2 py-3" : "items-center justify-between px-3.5 py-4"
+            } ${isDarkSidebar ? "border-b border-slate-800/80" : "border-b border-slate-100"}`}
+          >
             <div className="flex min-w-0 items-center gap-2.5">
               {bootstrap.tenant.branding.logoDataUrl ? (
                 <img
@@ -312,15 +331,32 @@ export function App() {
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
-              className={`rounded-lg p-1.5 opacity-60 hover:opacity-100 ${isDarkSidebar ? "hover:bg-slate-800" : "hover:bg-slate-100"}`}
-              title="Toggle sidebar"
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              className={`rounded-lg p-1.5 opacity-70 hover:opacity-100 ${isDarkSidebar ? "hover:bg-slate-800" : "hover:bg-slate-100"}`}
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
               {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
             </button>
           </div>
 
           {/* Cmd+K Search Trigger */}
-          {!sidebarCollapsed && (
+          {sidebarCollapsed ? (
+            <div className="flex justify-center px-2 pt-3">
+              <button
+                type="button"
+                onClick={() => setCmdOpen(true)}
+                aria-label="Open quick jump command palette (Ctrl+K)"
+                title="Quick jump (Ctrl+K)"
+                className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
+                  isDarkSidebar
+                    ? "border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                    : "border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300"
+                }`}
+              >
+                <Command className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
             <div className="px-3 pt-3">
               <button
                 type="button"
@@ -365,7 +401,7 @@ export function App() {
                         title={sidebarCollapsed ? item.label : undefined}
                         className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition ${
                           active
-                            ? "btn-brand shadow-2xs font-semibold"
+                            ? `btn-brand shadow-2xs font-semibold ${isDarkSidebar ? "ring-1 ring-white/20" : ""}`
                             : isDarkSidebar
                               ? "text-slate-300 hover:bg-slate-800/80 hover:text-white"
                               : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
@@ -378,7 +414,11 @@ export function App() {
                         {!sidebarCollapsed && item.badge !== undefined && item.badge > 0 && (
                           <span
                             className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                              active ? "bg-white/20 text-white" : "bg-amber-500/20 text-amber-400"
+                              active
+                                ? "bg-white/20 text-white"
+                                : isDarkSidebar
+                                  ? "bg-amber-500/20 text-amber-300"
+                                  : "bg-amber-100 text-amber-800"
                             }`}
                           >
                             {item.badge}
@@ -405,6 +445,7 @@ export function App() {
                     type="button"
                     onClick={() => {
                       setDemoRole(r);
+                      setApproverEditTarget(null);
                       if (r === "CONSULTANT" && route !== "TIMESHEET" && route !== "MY_MONTHS") setRoute("TIMESHEET");
                       if (r === "APPROVER" && !["TIMESHEET", "MY_MONTHS", "APPROVALS"].includes(route)) setRoute("APPROVALS");
                     }}
@@ -429,20 +470,34 @@ export function App() {
                 <div className="truncate font-semibold">{authSession.user.fullName}</div>
                 <div className="truncate text-[10px] opacity-60">{authSession.user.email}</div>
               </div>
-              <button type="button" onClick={handleLogout} className="rounded-lg p-1.5 opacity-70 hover:opacity-100" title="Sign out">
+              <button type="button" onClick={handleLogout} aria-label="Sign out" className="rounded-lg p-1.5 opacity-70 hover:opacity-100" title="Sign out">
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
           )}
 
-          {!sidebarCollapsed && (
-            <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] opacity-60">
+          {sidebarCollapsed ? (
+            runtimeMode === "DEMO_BROWSER" && adapter.resetDemo ? (
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleResetDemo}
+                  aria-label="Reset demo dataset"
+                  title="Reset demo dataset"
+                  className={`rounded-lg p-1.5 opacity-70 hover:opacity-100 ${isDarkSidebar ? "hover:bg-slate-800" : "hover:bg-slate-100"}`}
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+              </div>
+            ) : null
+          ) : (
+            <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] opacity-65">
               {!hasWhiteLabel ? (
                 <a href="https://github.com/djrien-ai/taktsheet" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:opacity-100">
-                  <Github className="h-3 w-3" /> TaktSheet · AGPLv3
+                  <Github className="h-3 w-3" /> TaktSheet v{APP_VERSION} · AGPLv3
                 </a>
               ) : (
-                <span>Commercial Licensed</span>
+                <span>Commercial v{APP_VERSION}</span>
               )}
               {runtimeMode === "DEMO_BROWSER" && adapter.resetDemo && (
                 <button type="button" onClick={handleResetDemo} className="inline-flex items-center gap-1 hover:opacity-100" title="Reset demo">
@@ -457,6 +512,66 @@ export function App() {
       {/* CLEAN MAIN CONTENT CANVAS */}
       <main className="min-w-0 flex-1 px-6 py-6 lg:px-8">
         <div className="mx-auto max-w-[1320px]">
+          {runtimeMode === "DEMO_BROWSER" && !demoBannerDismissed && (
+            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-soft bg-brand-soft px-3.5 py-2 text-xs text-slate-700">
+              <div className="flex flex-wrap items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand" />
+                <span className="font-semibold text-slate-900">Interactive Browser Demo (v{APP_VERSION})</span>
+                <span className="text-slate-600">Stored locally in your browser. Try:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoRole("ADMIN");
+                    setApproverEditTarget(null);
+                    setConsultantUserId("u-cons-1");
+                    setConsultantPeriod("202612");
+                    setRoute("TIMESHEET");
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  hh:mm &amp; Corr. Nov Grid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoRole("ADMIN");
+                    setApproverEditTarget(null);
+                    setApprovalsPeriod("202611");
+                    setRoute("APPROVALS");
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Audit Diff &amp; A4 PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoRole("ADMIN");
+                    setApproverEditTarget(null);
+                    setRoute("UNLOCK");
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Bulk CSV Upload
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss demo tour banner"
+                onClick={() => {
+                  setDemoBannerDismissed(true);
+                  try {
+                    window.sessionStorage.setItem("taktsheet_demo_tour_dismissed", "1");
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="rounded-md p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           {approverEditTarget ? (
             <ConsultantView
               adapter={adapter}
@@ -494,6 +609,7 @@ export function App() {
               onChangePeriod={setApprovalsPeriod}
               onOpenApproverEdit={(userId, periodYm) => setApproverEditTarget({ userId, periodYm })}
               onPendingCountChange={setPendingApprovalsCount}
+              isDemoMode={runtimeMode === "DEMO_BROWSER"}
               onToast={showToast}
             />
           ) : route === "MASTER_DATA" ? (
@@ -538,7 +654,11 @@ export function App() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="no-print fixed top-5 right-5 z-50 max-w-md">
+        <div
+          className="no-print fixed top-5 right-5 z-[60] max-w-md"
+          role={toast.tone === "error" ? "alert" : "status"}
+          aria-live={toast.tone === "error" ? "assertive" : "polite"}
+        >
           <div
             className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl ${
               toast.tone === "success"
@@ -548,8 +668,22 @@ export function App() {
                   : "border-slate-700 bg-slate-900 text-white"
             }`}
           >
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{toast.message}</span>
+            {toast.tone === "error" ? (
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
+            ) : toast.tone === "info" ? (
+              <Info className="h-4 w-4 shrink-0 text-sky-300" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" />
+            )}
+            <span className="flex-1">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss notification"
+              className="rounded p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       )}

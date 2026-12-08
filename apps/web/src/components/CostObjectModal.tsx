@@ -1,6 +1,6 @@
 import type { CostObject, OrgUnit } from "@taktsheet/core";
 import { Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 interface Props {
   open: boolean;
@@ -26,28 +26,82 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
   const [tab, setTab] = useState<FilterTab>("ALL");
   const [query, setQuery] = useState("");
   const [includeClosed, setIncludeClosed] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
 
   const orgMap = useMemo(() => new Map(orgUnits.map((o) => [o.id, o.name])), [orgUnits]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return costObjects.filter((co) => {
       if (!includeClosed && co.status !== "ACTIVE") return false;
       if (tab === "MY_TEAM" && co.orgUnitId !== userOrgUnitId) return false;
       if (tab !== "ALL" && tab !== "MY_TEAM" && co.objectType !== tab) return false;
-      if (q.length >= 1) {
-        const hay = `${co.code} ${co.subCode} ${co.label} ${orgMap.get(co.orgUnitId) ?? ""}`.toLowerCase();
-        return hay.includes(q);
+      if (tokens.length > 0) {
+        const hay = [
+          co.code,
+          co.subCode,
+          co.label,
+          co.objectType,
+          co.objectType.replace(/_/g, " "),
+          orgMap.get(co.orgUnitId) ?? ""
+        ]
+          .join(" ")
+          .toLowerCase();
+        return tokens.every((tok) => hay.includes(tok));
       }
       return true;
     });
   }, [costObjects, includeClosed, orgMap, query, tab, userOrgUnitId]);
 
+  useEffect(() => {
+    if (open) {
+      setTab("ALL");
+      setQuery("");
+      setIncludeClosed(false);
+      setActiveIdx(0);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query, tab, includeClosed]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveIdx((i) => (filtered.length === 0 ? 0 : Math.min(i + 1, filtered.length - 1)));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveIdx((i) => Math.max(i - 1, 0));
+      } else if (e.key === "Enter" && filtered[activeIdx]) {
+        e.preventDefault();
+        onSelect(filtered[activeIdx]);
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, filtered, activeIdx, onSelect, onClose]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-20 backdrop-blur-xs">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-20 backdrop-blur-xs"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Select Booking Object"
+    >
+      <div
+        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
           <Search className="h-4 w-4 text-slate-400" />
           <input
@@ -55,7 +109,8 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search booking object by code, project, client or team..."
+            placeholder="Multi-token search by code, sub-code, project, type or team (e.g. PRJ api)..."
+            aria-label="Search booking objects"
             className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
           <label className="flex items-center gap-1.5 text-xs text-slate-500">
@@ -70,6 +125,7 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close booking object picker"
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-4 w-4" />
@@ -99,15 +155,18 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
               No matching booking objects found.
             </div>
           ) : (
-            filtered.map((co) => (
+            filtered.map((co, idx) => (
               <button
                 key={co.id}
                 type="button"
+                onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => {
                   onSelect(co);
                   onClose();
                 }}
-                className="flex w-full items-center justify-between px-5 py-3 text-left transition hover:bg-slate-50"
+                className={`flex w-full items-center justify-between px-5 py-3 text-left transition ${
+                  idx === activeIdx ? "bg-brand-soft" : "hover:bg-slate-50"
+                }`}
               >
                 <div>
                   <div className="flex items-center gap-2">
@@ -135,6 +194,11 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
               </button>
             ))
           )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-4 py-2 text-[10px] text-slate-500">
+          <span>Use Up / Down arrows and Enter to select</span>
+          <span>Esc to close</span>
         </div>
       </div>
     </div>

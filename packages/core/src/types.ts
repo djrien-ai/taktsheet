@@ -138,6 +138,7 @@ export interface TimesheetLineInput {
   serviceCode: string;
   hours: number;
   note?: string;
+  correctionPeriod?: string | null; // Optional YYYYMM prior-month correction
 }
 
 export interface TimesheetLine extends TimesheetLineInput {
@@ -210,8 +211,9 @@ export interface ApprovalWorklistFilter {
   tenantId: string;
   periodYm: string;
   orgUnitId?: string;
-  status?: "ALL" | "TO_VALIDATE" | "APPROVED";
+  status?: "ALL" | "TO_VALIDATE" | "APPROVED" | "DRAFT" | "RELEASED" | "CORRECTION_REQ" | "REOPENED";
   search?: string;
+  includeDrafts?: boolean;
 }
 
 export interface ApprovalWorklistRow {
@@ -232,6 +234,7 @@ export interface ApprovalWorklistRow {
   submittedAt: string | null;
   lastComment: string | null;
   editedByApprover: boolean;
+  correctionPeriods: string[];
 }
 
 export interface PoBudgetRow {
@@ -276,6 +279,72 @@ export interface BulkImportPreview {
   rows: BulkImportPreviewRow[];
 }
 
+export type BulkTimesheetTemplateType = "DAILY" | "MONTHLY_MATRIX" | "UNKNOWN";
+
+export interface BulkTimesheetLineError {
+  lineNumber: number;
+  message: string;
+}
+
+export interface BulkTimesheetGroup {
+  key: string;
+  userId: string;
+  externalEmpId: string;
+  employeeName: string;
+  periodYm: string;
+  lines: TimesheetLineInput[];
+  lineCount: number;
+  totalHours: number;
+  correctionPeriods: string[];
+  errors: string[];
+  warnings: string[];
+  valid: boolean;
+}
+
+export interface BulkTimesheetPreview {
+  templateType: BulkTimesheetTemplateType;
+  delimiter: string;
+  totalDataRows: number;
+  validGroupCount: number;
+  errorGroupCount: number;
+  globalErrors: BulkTimesheetLineError[];
+  groups: BulkTimesheetGroup[];
+}
+
+export interface BulkTimesheetUploadItem {
+  userId: string;
+  periodYm: string;
+  lines: TimesheetLineInput[];
+}
+
+export interface BulkTimesheetUploadCommand {
+  tenantId: string;
+  actorId: string;
+  targetAction: "SAVE_DRAFT" | "SAVE_AND_RELEASE";
+  skipLockedMonths: boolean;
+  items: BulkTimesheetUploadItem[];
+}
+
+export interface BulkTimesheetUploadItemResult {
+  userId: string;
+  externalEmpId: string;
+  employeeName: string;
+  periodYm: string;
+  status: "IMPORTED" | "SKIPPED_LOCKED" | "FAILED";
+  resultingStatus?: TimesheetStatus;
+  lineCount: number;
+  baseHours: number;
+  weightedHours: number;
+  message: string;
+}
+
+export interface BulkTimesheetUploadResult {
+  importedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: BulkTimesheetUploadItemResult[];
+}
+
 export interface ExportBatchLine {
   userId: string;
   externalEmpId: string;
@@ -287,6 +356,7 @@ export interface ExportBatchLine {
   hours: number;
   weightedHours: number;
   lineType: "REGULAR" | "REVERSAL" | "ADJUSTMENT";
+  correctionPeriod?: string | null;
 }
 
 export interface ExportBatch {
@@ -311,6 +381,7 @@ export interface SnapshotDiffEntry {
   submittedHours: number;
   workingHours: number;
   deltaHours: number;
+  correctionPeriod?: string | null;
 }
 
 export interface BootstrapPayload {
@@ -453,6 +524,7 @@ export interface StorageAdapter {
   ): Promise<{ inserted: number; updated: number; skipped: number }>;
 
   adminUnlock(cmd: AdminUnlockCommand): Promise<TimesheetDetail>;
+  bulkUploadTimesheets(cmd: BulkTimesheetUploadCommand): Promise<BulkTimesheetUploadResult>;
   previewAccountingExport(tenantId: string, periodYm: string): Promise<ExportBatchLine[]>;
   executeAccountingExport(tenantId: string, periodYm: string, actorId: string): Promise<ExportBatch>;
   listExportBatches(tenantId: string, periodYm?: string): Promise<ExportBatch[]>;

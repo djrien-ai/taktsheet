@@ -1,4 +1,4 @@
-import { getServiceWeightMap, round2 } from "./math.js";
+import { getServiceWeightMap, normalizeCorrectionPeriod, round2 } from "./math.js";
 import type {
   CostObject,
   ExportBatch,
@@ -7,6 +7,22 @@ import type {
   TimesheetDetail,
   User
 } from "./types.js";
+
+interface NetDeltaKey {
+  userId: string;
+  costObjectId: string;
+  serviceCode: string;
+  correctionPeriod: string | null;
+}
+
+interface NetDeltaAccumulator extends NetDeltaKey {
+  hours: number;
+  weightedHours: number;
+}
+
+function makeDeltaKey(k: NetDeltaKey): string {
+  return JSON.stringify([k.userId, k.costObjectId, k.serviceCode, k.correctionPeriod ?? ""]);
+}
 
 /**
  * Computes exact net-delta accounting lines for all APPROVED timesheets in a period
@@ -25,24 +41,48 @@ export function computeAccountingNetDelta(
   const coMap = new Map(costObjects.map((c) => [c.id, c]));
   const weights = getServiceWeightMap(serviceCodes);
 
-  // Key: userId|costObjectId|serviceCode
-  const exportedTotals = new Map<string, number>();
+  const exportedTotals = new Map<string, NetDeltaAccumulator>();
   for (const batch of previousBatches) {
     if (batch.periodYm !== periodYm) continue;
     for (const line of batch.lines) {
-      const k = `${line.userId}|${line.costObjectId}|${line.serviceCode}`;
-      exportedTotals.set(k, round2((exportedTotals.get(k) ?? 0) + line.hours));
+      const cp = normalizeCorrectionPeriod(line.correctionPeriod);
+      const keyObj: NetDeltaKey = {
+        userId: line.userId,
+        costObjectId: line.costObjectId,
+        serviceCode: line.serviceCode,
+        correctionPeriod: cp
+      };
+      const k = makeDeltaKey(keyObj);
+      const prev = exportedTotals.get(k) ?? { ...keyObj, hours: 0, weightedHours: 0 };
+      prev.hours = round2(prev.hours + line.hours);
+      prev.weightedHours = round2(prev.weightedHours + line.weightedHours);
+      exportedTotals.set(k, prev);
     }
   }
 
-  const currentApprovedTotals = new Map<string, number>();
+  const currentApprovedTotals = new Map<string, NetDeltaAccumulator>();
   for (const ts of approvedTimesheets) {
     if (ts.header.periodYm !== periodYm || ts.header.status !== "APPROVED") continue;
-    const sourceLines = ts.workingLines.length > 0 ? ts.workingLines : ts.activeLines;
+    const sourceLines = ts.header.editedByApprover
+      ? ts.workingLines
+      : ts.workingLines.length > 0
+        ? ts.workingLines
+        : ts.activeLines;
     for (const line of sourceLines) {
       if (line.hours === 0) continue;
-      const k = `${ts.header.userId}|${line.costObjectId}|${line.serviceCode}`;
-      currentApprovedTotals.set(k, round2((currentApprovedTotals.get(k) ?? 0) + line.hours));
+      const cp = normalizeCorrectionPeriod(line.correctionPeriod);
+      const keyObj: NetDeltaKey = {
+        userId: ts.header.userId,
+        costObjectId: line.costObjectId,
+        serviceCode: line.serviceCode,
+        correctionPeriod: cp
+      };
+      const k = makeDeltaKey(keyObj);
+      const w = weights.get(line.serviceCode) ?? 1;
+      const prev = currentApprovedTotals.get(k) ?? { ...keyObj, hours: 0, weightedHours: 0 };
+      prev.hours = round2(prev.hours + round2(line.hours));
+      prev.weightedHours = round2(prev.weightedHours + round2(round2(line.hours) * w));
+      currentApprovedTotals.set(k, prev);
     }
   }
 
@@ -50,15 +90,20 @@ export function computeAccountingNetDelta(
   const deltas: ExportBatchLine[] = [];
 
   for (const key of allKeys) {
-    const prev = exportedTotals.get(key) ?? 0;
-    const curr = currentApprovedTotals.get(key) ?? 0;
+    const prevAcc = exportedTotals.get(key);
+    const currAcc = currentApprovedTotals.get(key);
+    const meta = currAcc ?? prevAcc!;
+    const prev = prevAcc?.hours ?? 0;
+    const curr = currAcc?.hours ?? 0;
     const diff = round2(curr - prev);
-    if (Math.abs(diff) < 0.005) continue;
+    const prevWeighted = prevAcc?.weightedHours ?? 0;
+    const currWeighted = currAcc?.weightedHours ?? 0;
+    const diffWeighted = round2(currWeighted - prevWeighted);
+    if (Math.abs(diff) < 0.005 && Math.abs(diffWeighted) < 0.005) continue;
 
-    const [userId, costObjectId, serviceCode] = key.split("|");
+    const { userId, costObjectId, serviceCode, correctionPeriod } = meta;
     const user = userMap.get(userId);
     const co = coMap.get(costObjectId);
-    const weight = weights.get(serviceCode) ?? 1;
 
     let lineType: ExportBatchLine["lineType"] = "REGULAR";
     if (prev > 0 && diff < 0) lineType = "REVERSAL";
@@ -73,8 +118,9 @@ export function computeAccountingNetDelta(
       costObjectCode: co ? (co.subCode ? `${co.code}/${co.subCode}` : co.code) : costObjectId,
       serviceCode,
       hours: diff,
-      weightedHours: round2(diff * weight),
-      lineType
+      weightedHours: diffWeighted,
+      lineType,
+      correctionPeriod
     });
   }
 
@@ -82,8 +128,16 @@ export function computeAccountingNetDelta(
     (a, b) =>
       a.externalEmpId.localeCompare(b.externalEmpId) ||
       a.costObjectCode.localeCompare(b.costObjectCode) ||
-      a.serviceCode.localeCompare(b.serviceCode)
+      a.serviceCode.localeCompare(b.serviceCode) ||
+      (a.correctionPeriod ?? "").localeCompare(b.correctionPeriod ?? "")
   );
+}
+
+/** Neutralizes spreadsheet formula injection (=, +, -, @, TAB, CR) and safely CSV-quotes text cells */
+function csvSafeQuotedCell(raw: string): string {
+  const cleaned = raw.replace(/\r?\n/g, " ");
+  const neutralized = /^[=+\-@\t\r]/.test(cleaned) ? `'${cleaned}` : cleaned;
+  return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
 export function exportLinesToCsv(lines: ExportBatchLine[]): string {
@@ -95,21 +149,23 @@ export function exportLinesToCsv(lines: ExportBatchLine[]): string {
     "ServiceCode",
     "DeltaHours",
     "WeightedPOHours",
-    "PostingType"
+    "PostingType",
+    "CorrectionPeriod"
   ].join(";");
 
   const body = lines.map((l) =>
     [
       l.periodYm,
-      l.externalEmpId,
-      `"${l.employeeName.replace(/"/g, '""')}"`,
-      `"${l.costObjectCode.replace(/"/g, '""')}"`,
-      l.serviceCode,
+      csvSafeQuotedCell(l.externalEmpId),
+      csvSafeQuotedCell(l.employeeName),
+      csvSafeQuotedCell(l.costObjectCode),
+      csvSafeQuotedCell(l.serviceCode),
       l.hours.toFixed(2),
       l.weightedHours.toFixed(2),
-      l.lineType
+      l.lineType,
+      l.correctionPeriod ?? ""
     ].join(";")
   );
 
-  return [header, ...body].join("\n");
+  return `\uFEFF${[header, ...body].join("\n")}`;
 }

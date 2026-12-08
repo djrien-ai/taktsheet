@@ -1,6 +1,7 @@
 {
   "name": "@taktsheet/web",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@taktsheet/core": "0.2.0",
+    "@taktsheet/core": "0.3.0",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

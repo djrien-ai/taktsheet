@@ -14,6 +14,7 @@ All server-level settings are configured via environment variables (see [`.env.e
 | `TAKTSHEET_DB_PATH` | `./taktsheet.db` (`/data/taktsheet.db` in Docker) | No | File path for the SQLite WAL database. |
 | `TAKTSHEET_AUTH_SECRET` | Random ephemeral key | **Yes** | 32+ character secret used to sign `HttpOnly` session cookies (`HMAC-SHA256`). If omitted, sessions reset on container restart. |
 | `COOKIE_SECURE` | `false` | **Yes (`true`)** | Sets the `Secure` cookie flag when running behind HTTPS. |
+| `TAKTSHEET_CORS_ORIGINS` | *(empty)* | No | Optional comma-separated origin allowlist in `production` mode (leave empty when serving the SPA from the same origin). |
 | `TAKTSHEET_LICENSE_KEY` | *(empty)* | No | Optional Bohan VOF offline Ed25519 commercial license key (`TAKTSHEET-V1...`). Can also be pasted in **Admin -> License & Plan**. |
 
 ---
@@ -26,7 +27,7 @@ Configured live in **Administration -> Rules & Audit**. Each rule can be set to 
 | :--- | :--- | :--- |
 | `R1` | Period & Cutoff Lock | Blocks consultant/approver mutations if period is closed or deadline passed. |
 | `R2` | Booking Object Pattern | Validates that every booked row references a complete, valid Booking Object. |
-| `R3` | Daily Hours Cap | Ensures daily total across all rows is `>= 0` and `<= maxDailyHours` (default `24.00 h`). |
+| `R3` | Two-Tier Daily Hours Cap | Always enforces a hard physical `24.00 h/day` blocking ceiling (`ERROR`, even if `R3` is `WARNING`/`OFF`), plus a configurable soft/hard daily cap (`maxDailyHours`, default `12.00 h`) evaluated per physical effective-date bucket. |
 | `R4` | Active Booking Object | Prevents booking hours on `CLOSED` or expired booking objects. |
 | `R5` | Holiday / Weekend Advisory | Warns when standard `STD` hours are booked on weekends/public holidays (or vice versa). |
 | `R6` | Weighted PO Budget Cap | Blocks Release/Approve if weighted hours exceed the consultant's allocated PO balance. |
