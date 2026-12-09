@@ -99,7 +99,7 @@ export function LicenseView({ adapter, bootstrap, actorId, onRefreshBootstrap, o
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-slate-900">{lic.licenseType}</h2>
                 <span
-                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
                     isCommercial
                       ? "bg-emerald-100 text-emerald-800"
                       : lic.state === "COMMUNITY_AGPL"
@@ -107,7 +107,11 @@ export function LicenseView({ adapter, bootstrap, actorId, onRefreshBootstrap, o
                         : "bg-rose-100 text-rose-700"
                   }`}
                 >
-                  {lic.state.replace(/_/g, " ")}
+                  {lic.state === "VALID_COMMERCIAL"
+                    ? "Valid commercial"
+                    : lic.state === "COMMUNITY_AGPL"
+                      ? "Community AGPL"
+                      : lic.state.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase())}
                 </span>
               </div>
               <p className="mt-1 max-w-2xl text-xs text-slate-600">{lic.message}</p>
@@ -149,14 +153,14 @@ export function LicenseView({ adapter, bootstrap, actorId, onRefreshBootstrap, o
             <h3 className="text-sm font-semibold text-slate-900">Activate Signed Bohan VOF License Key (Offline Ed25519)</h3>
           </div>
           <p className="text-xs text-slate-500">
-            Keys are verified 100% locally using Bohan VOF's embedded Ed25519 public key. Zero internet call-home required, compatible with air-gapped enterprise servers. You can also set <code>TAKTSHEET_LICENSE_KEY</code> in your server <code>.env</code>.
+            Keys are verified 100% locally using Bohan VOF’s embedded Ed25519 public key. Zero internet call-home required, compatible with air-gapped enterprise servers. You can also set <code>TAKTSHEET_LICENSE_KEY</code> in your server <code>.env</code>.
           </p>
 
           <textarea
             rows={3}
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}
-            placeholder="Paste TAKTSHEET-V1.<payload>.<signature> issued by Bohan VOF..."
+            placeholder="Paste TAKTSHEET-V1.<payload>.<signature> issued by Bohan VOF…"
             className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs focus:border-slate-400 focus:outline-none"
           />
 
@@ -166,7 +170,7 @@ export function LicenseView({ adapter, bootstrap, actorId, onRefreshBootstrap, o
                 type="button"
                 disabled={busy}
                 onClick={handleRevertCommunity}
-                className="text-xs font-medium text-slate-500 hover:text-rose-600"
+                className="whitespace-nowrap text-xs font-medium text-slate-500 hover:text-rose-600"
               >
                 Clear commercial key (revert to AGPLv3)
               </button>
@@ -178,7 +182,7 @@ export function LicenseView({ adapter, bootstrap, actorId, onRefreshBootstrap, o
               type="button"
               disabled={busy || !keyInput.trim()}
               onClick={handleActivate}
-              className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
+              className="btn-brand inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
             >
               <ShieldCheck className="h-3.5 w-3.5" /> Verify &amp; Activate Key
             </button>
@@ -215,9 +219,8 @@ export function LicenseView({ adapter, bootstrap, actorId, onRefreshBootstrap, o
 
         {/* Bohan VOF Contact & Legal Disclaimer */}
         <div className="space-y-4 lg:col-span-5">
-          <div className="rounded-2xl border border-slate-200 bg-slate-900 p-5 text-white shadow-sm">
-            <div className="text-[11px] font-semibold tracking-wider text-sky-300 uppercase">Commercial Licensing</div>
-            <h3 className="mt-1 text-base font-bold">Request a License from {BOHAN_LICENSING_CONTACT.company}</h3>
+          <div className="rounded-2xl border border-slate-800 bg-sidebar-dark p-5 text-white shadow-sm">
+            <h3 className="text-base font-semibold">Request a Commercial License from {BOHAN_LICENSING_CONTACT.company}</h3>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
               Need closed-source modifications, SaaS/resale rights, white-label attribution removal, Microsoft Entra ID SSO, M365 SharePoint Zero-DB, or SAP/Odoo/Exact Net-Delta ERP connectors?
             </p>

@@ -26,7 +26,6 @@ import {
   PanelLeftOpen,
   RotateCcw,
   Settings2,
-  Sparkles,
   Unlock,
   X
 } from "lucide-react";
@@ -163,7 +162,7 @@ export function App() {
     setAuthSession({ mode: "production", needsSetup: false, authenticated: true, user });
     setConsultantUserId(user.id);
     await loadBootstrap(adapter);
-    showToast("Production workspace initialized!", "success");
+    showToast("Production workspace initialized", "success");
   };
 
   const handleLogin = async (email: string, password: string) => {
@@ -234,8 +233,8 @@ export function App() {
   }
   if (!adapter || !bootstrap) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs font-medium text-slate-500">
-        Loading TaktSheet workspace...
+      <div className="flex min-h-screen items-center justify-center bg-surface-page text-xs font-medium text-slate-500">
+        Loading TaktSheet workspace…
       </div>
     );
   }
@@ -285,14 +284,14 @@ export function App() {
   ];
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC]">
+    <div className="flex min-h-screen bg-surface-page">
       {/* MODERN COLLAPSIBLE LEFT SIDEBAR */}
       <aside
-        className={`no-print sticky top-0 flex h-screen shrink-0 flex-col justify-between transition-all duration-200 ${
+        className={`no-print sticky top-0 flex h-screen shrink-0 flex-col justify-between transition-colors duration-150 ${
           sidebarCollapsed ? "w-[70px]" : "w-[248px]"
         } ${
           isDarkSidebar
-            ? "bg-[#0B1120] text-slate-200 border-r border-slate-800/80"
+            ? "bg-sidebar-dark text-slate-200 border-r border-slate-800/80"
             : "bg-white text-slate-700 border-r border-slate-200"
         }`}
       >
@@ -311,7 +310,7 @@ export function App() {
                   className="h-8 w-8 shrink-0 rounded-lg bg-white object-contain p-0.5 shadow-2xs"
                 />
               ) : (
-                <div className="btn-brand flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-black shadow-2xs">
+                <div className="btn-brand flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-xs font-semibold tracking-tight shadow-2xs">
                   TS
                 </div>
               )}
@@ -368,7 +367,7 @@ export function App() {
                 }`}
               >
                 <span className="inline-flex items-center gap-2">
-                  <Command className="h-3.5 w-3.5" /> Quick jump...
+                  <Command className="h-3.5 w-3.5" /> Quick jump…
                 </span>
                 <kbd className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${isDarkSidebar ? "bg-slate-800 text-slate-400" : "bg-white text-slate-500 border border-slate-200"}`}>
                   Ctrl K
@@ -378,11 +377,11 @@ export function App() {
           )}
 
           {/* Grouped Navigation */}
-          <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4">
+          <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
             {navGroups.map((group) => (
               <div key={group.title}>
                 {!sidebarCollapsed && (
-                  <div className="mb-1.5 px-2.5 text-[10px] font-semibold tracking-wider uppercase opacity-45">
+                  <div className="mb-1.5 px-2.5 text-[11px] font-medium opacity-55">
                     {group.title}
                   </div>
                 )}
@@ -437,7 +436,7 @@ export function App() {
         <div className={`space-y-2.5 p-3 ${isDarkSidebar ? "border-t border-slate-800/80" : "border-t border-slate-100"}`}>
           {!sidebarCollapsed && authSession.mode === "demo" && (
             <div>
-              <div className="mb-1 text-[10px] font-semibold uppercase opacity-50">Demo Role View</div>
+              <div className="mb-1.5 text-[11px] font-medium opacity-60">Demo role view</div>
               <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 text-[10px] font-semibold ${isDarkSidebar ? "bg-slate-900" : "bg-slate-100"}`}>
                 {(["CONSULTANT", "APPROVER", "ADMIN"] as Role[]).map((r) => (
                   <button
@@ -515,7 +514,7 @@ export function App() {
           {runtimeMode === "DEMO_BROWSER" && !demoBannerDismissed && (
             <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-soft bg-brand-soft px-3.5 py-2 text-xs text-slate-700">
               <div className="flex flex-wrap items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-brand" />
+                <Info className="h-3.5 w-3.5 shrink-0 text-brand" />
                 <span className="font-semibold text-slate-900">Interactive Browser Demo (v{APP_VERSION})</span>
                 <span className="text-slate-600">Stored locally in your browser. Try:</span>
                 <button
@@ -527,7 +526,7 @@ export function App() {
                     setConsultantPeriod("202612");
                     setRoute("TIMESHEET");
                   }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  className="whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                 >
                   hh:mm &amp; Corr. Nov Grid
                 </button>
@@ -539,7 +538,7 @@ export function App() {
                     setApprovalsPeriod("202611");
                     setRoute("APPROVALS");
                   }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  className="whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Audit Diff &amp; A4 PDF
                 </button>
@@ -550,7 +549,7 @@ export function App() {
                     setApproverEditTarget(null);
                     setRoute("UNLOCK");
                   }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  className="whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Bulk CSV Upload
                 </button>
@@ -660,7 +659,7 @@ export function App() {
           aria-live={toast.tone === "error" ? "assertive" : "polite"}
         >
           <div
-            className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-semibold shadow-xl ${
+            className={`flex items-center gap-2 rounded-xl border px-4 py-3 text-xs font-medium shadow-md ${
               toast.tone === "success"
                 ? "border-emerald-200 bg-emerald-950 text-emerald-50"
                 : toast.tone === "error"

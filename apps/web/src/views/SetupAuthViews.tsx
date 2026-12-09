@@ -42,15 +42,15 @@ export function FirstRunSetupView({ onCompleteSetup }: SetupProps) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
-      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-800 bg-white shadow-2xl">
+    <div className="flex min-h-screen items-center justify-center bg-sidebar-dark p-4">
+      <div className="modal-surface w-full max-w-xl overflow-hidden rounded-2xl bg-white">
         <div className="bg-slate-900 px-6 py-5 text-white">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl text-sm font-black text-white" style={{ backgroundColor: primaryColor }}>
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl text-sm font-semibold text-white" style={{ backgroundColor: primaryColor }}>
               TS
             </div>
             <div>
-              <h1 className="text-base font-bold">Welcome to TaktSheet Production Setup</h1>
+              <h1 className="text-base font-semibold">TaktSheet Production Setup</h1>
               <p className="text-xs text-slate-400">Initialize your clean SQLite database and create the first FinOps Administrator.</p>
             </div>
           </div>
@@ -170,7 +170,7 @@ export function FirstRunSetupView({ onCompleteSetup }: SetupProps) {
             style={{ backgroundColor: primaryColor }}
           >
             <CheckCircle2 className="h-4 w-4" />
-            {busy ? "Initializing Workspace..." : "Initialize Production Workspace"}
+            {busy ? "Initializing Workspace…" : "Initialize Production Workspace"}
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
         </form>
@@ -203,13 +203,13 @@ export function ProductionLoginView({ onLogin }: LoginProps) {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
-      <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-slate-800 bg-white shadow-2xl">
+    <div className="flex min-h-screen items-center justify-center bg-sidebar-dark p-4">
+      <div className="modal-surface w-full max-w-sm overflow-hidden rounded-2xl bg-white">
         <div className="bg-slate-900 px-6 py-5 text-white">
           <div className="flex items-center gap-2.5">
-            <div className="btn-brand flex h-9 w-9 items-center justify-center rounded-xl text-xs font-black">TS</div>
+            <div className="btn-brand flex h-9 w-9 items-center justify-center rounded-xl text-xs font-semibold">TS</div>
             <div>
-              <h1 className="text-base font-bold">Sign in to TaktSheet</h1>
+              <h1 className="text-base font-semibold">Sign in to TaktSheet</h1>
               <p className="text-xs text-slate-400">Enterprise PO &amp; Contractor Time Governance</p>
             </div>
           </div>
@@ -243,7 +243,7 @@ export function ProductionLoginView({ onLogin }: LoginProps) {
             className="btn-brand flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold"
           >
             <Lock className="h-3.5 w-3.5" />
-            {busy ? "Signing in..." : "Sign In"}
+            {busy ? "Signing in…" : "Sign In"}
           </button>
           <div className="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-slate-400">
             <ShieldCheck className="h-3.5 w-3.5" /> Signed HttpOnly session · Scrypt password hashing

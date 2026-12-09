@@ -213,7 +213,7 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">Master Data</h1>
           <p className="text-xs text-slate-500">
-            Configure your organization's users, teams, booking objects, and PO tariff weight multipliers.
+            Configure your organization’s users, teams, booking objects, and PO tariff weight multipliers.
           </p>
         </div>
 
@@ -451,9 +451,9 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
                 <label className="font-medium text-slate-600">Team Code</label>
                 <input
                   value={oCode}
-                  onChange={(e) => setOCode(e.target.value)}
+                  onChange={(e) => setOCode(e.target.value.toUpperCase())}
                   placeholder="FINOPS"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
                 />
               </div>
               <div>
@@ -588,18 +588,18 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
                   <label className="font-medium text-slate-600">Primary Code</label>
                   <input
                     value={coCode}
-                    onChange={(e) => setCoCode(e.target.value)}
+                    onChange={(e) => setCoCode(e.target.value.toUpperCase())}
                     placeholder="PRJ-6000"
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
                   />
                 </div>
                 <div>
                   <label className="font-medium text-slate-600">Sub-Code</label>
                   <input
                     value={coSub}
-                    onChange={(e) => setCoSub(e.target.value)}
+                    onChange={(e) => setCoSub(e.target.value.toUpperCase())}
                     placeholder="BUILD"
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
                   />
                 </div>
               </div>
@@ -736,10 +736,10 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
                 <label className="font-medium text-slate-600">Short Code</label>
                 <input
                   value={scCode}
-                  onChange={(e) => setScCode(e.target.value)}
+                  onChange={(e) => setScCode(e.target.value.toUpperCase())}
                   placeholder="URG"
                   maxLength={8}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono uppercase"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
                 />
               </div>
               <div>
@@ -790,7 +790,7 @@ export function MasterDataView({ adapter, bootstrap, actorId, onRefreshBootstrap
                   <tr key={sc.id} className="hover:bg-slate-50/70">
                     <td className="font-mono px-4 py-2.5 font-bold text-slate-900">{sc.code}</td>
                     <td className="px-4 py-2.5 font-medium text-slate-700">{sc.label}</td>
-                    <td className="tabular-nums px-4 py-2.5 text-right font-mono font-semibold text-brand">
+                    <td className="tabular-nums px-4 py-2.5 text-right font-semibold text-brand">
                       {sc.poWeight.toFixed(2)}x
                     </td>
                     <td className="px-4 py-2.5">

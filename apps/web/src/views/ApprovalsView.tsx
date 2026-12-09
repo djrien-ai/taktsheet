@@ -263,7 +263,7 @@ export function ApprovalsView({
           { label: "Approver Cutoff", val: kpis.cutoff, cls: "text-slate-800 font-mono text-base" }
         ].map((m) => (
           <div key={m.label} className="rounded-2xl border border-slate-200/90 bg-white px-4 py-3 shadow-2xs">
-            <div className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">{m.label}</div>
+            <div className="text-[11px] font-medium text-slate-500">{m.label}</div>
             <div className={`tabular-nums mt-1 text-xl font-bold ${m.cls}`}>{m.val}</div>
           </div>
         ))}
@@ -541,14 +541,14 @@ export function ApprovalsView({
       {/* Reject Modal */}
       {rejectModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setRejectModalOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Send back timesheets"
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="modal-surface w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-semibold text-slate-900">Send Back ({rejectTargets.length} selected)</h3>
@@ -558,7 +558,7 @@ export function ApprovalsView({
               autoFocus
               value={rejectComment}
               onChange={(e) => setRejectComment(e.target.value)}
-              placeholder="Explain what needs to be corrected..."
+              placeholder="Explain what needs to be corrected…"
               className="mt-3 w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-rose-400 focus:outline-none"
             />
             <div className="mt-4 flex justify-end gap-2">

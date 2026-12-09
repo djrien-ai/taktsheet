@@ -55,9 +55,9 @@ export function CommandPalette({ open, items, onClose }: Props) {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-20 backdrop-blur-xs" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-20" onClick={onClose}>
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="modal-surface w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
@@ -70,10 +70,10 @@ export function CommandPalette({ open, items, onClose }: Props) {
               setQuery(e.target.value);
               setActiveIdx(0);
             }}
-            placeholder="Jump to view, consultant, branding, or FinOps action..."
+            placeholder="Jump to view, consultant, branding, or FinOps action…"
             className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
-          <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">ESC</kbd>
+          <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">Esc</kbd>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
             <X className="h-4 w-4" />
           </button>

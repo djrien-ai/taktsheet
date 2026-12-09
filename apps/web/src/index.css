@@ -1,18 +1,65 @@
+/* Hallmark · scope: app · theme: taktsheet-ledger (brand) · posture: restrained · nav: sidebar · footer: none · hero: none */
+/* Critique: Quiet slate-ink chrome with semantic tokens, sentence-case ledger labels, and deliberate focus/press states so PO budgets and the 31-day matrix carry the signal. */
 @import "tailwindcss";
+
+@theme {
+  --color-surface-page: oklch(97.8% 0.004 248);
+  --color-surface-card: oklch(99.4% 0.002 248);
+  --color-surface-raised: oklch(95.2% 0.007 248);
+  --color-surface-print: oklch(99.6% 0.001 248);
+  --color-sidebar-dark: oklch(17.5% 0.024 256);
+  --color-ink-primary: oklch(21.5% 0.026 254);
+  --color-ink-secondary: oklch(44.5% 0.024 252);
+  --color-ink-muted: oklch(54.8% 0.021 252);
+  --color-ink-on-brand: oklch(98.4% 0.004 248);
+  --color-line-subtle: oklch(90.6% 0.011 250);
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
 
 :root {
   --brand-primary: #025da4;
-  --brand-soft: color-mix(in srgb, var(--brand-primary) 10%, white);
-  --brand-soft-border: color-mix(in srgb, var(--brand-primary) 26%, white);
-  --brand-hover: color-mix(in srgb, var(--brand-primary) 86%, black);
+  --brand-soft: color-mix(in srgb, var(--brand-primary) 10%, var(--color-surface-card));
+  --brand-soft-border: color-mix(in srgb, var(--brand-primary) 26%, var(--color-surface-card));
+  --brand-hover: color-mix(in srgb, var(--brand-primary) 86%, var(--color-ink-primary));
+  --shadow-sticky-col: 2px 0 4px -2px color-mix(in srgb, var(--color-ink-primary) 7%, transparent);
+  --shadow-modal: 0 12px 32px -8px color-mix(in srgb, var(--color-ink-primary) 18%, transparent);
+  --ease-ledger: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @layer base {
+  html,
   body {
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--color-surface-page);
+    color: var(--color-ink-primary);
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  input:not(:disabled),
+  textarea:not(:disabled),
+  [tabindex]:not([tabindex="-1"]) {
+    outline-offset: 2px;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.985);
   }
 
   .tabular-nums {
@@ -22,7 +69,8 @@
 
 .btn-brand {
   background-color: var(--brand-primary);
-  color: #ffffff;
+  color: var(--color-ink-on-brand);
+  transition: background-color 140ms var(--ease-ledger), transform 120ms var(--ease-ledger);
 }
 .btn-brand:hover:not(:disabled) {
   background-color: var(--brand-hover);
@@ -35,6 +83,12 @@
 }
 .border-brand-soft {
   border-color: var(--brand-soft-border);
+}
+.sticky-col-shadow {
+  box-shadow: var(--shadow-sticky-col);
+}
+.modal-surface {
+  box-shadow: var(--shadow-modal);
 }
 
 input[type="number"]::-webkit-inner-spin-button,
@@ -50,6 +104,21 @@ input[type="number"] {
   display: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  button:not(:disabled):active {
+    transform: none;
+  }
+}
+
 @media print {
   .no-print {
     display: none !important;
@@ -58,7 +127,7 @@ input[type="number"] {
     display: block !important;
   }
   body {
-    background: white !important;
+    background: var(--color-surface-print) !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -71,8 +140,8 @@ input[type="number"] {
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
-    background: white !important;
-    color: #0f172a !important;
+    background: var(--color-surface-print) !important;
+    color: var(--color-ink-primary) !important;
   }
   .taktsheet-print-portal thead {
     display: table-header-group;

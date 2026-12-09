@@ -92,14 +92,14 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-20 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-20"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Select Booking Object"
     >
       <div
-        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="modal-surface w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
@@ -109,7 +109,7 @@ export function CostObjectModal({ open, costObjects, orgUnits, userOrgUnitId, on
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Multi-token search by code, sub-code, project, type or team (e.g. PRJ api)..."
+            placeholder="Multi-token search by code, sub-code, project, type or team (e.g. PRJ api)…"
             aria-label="Search booking objects"
             className="flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />

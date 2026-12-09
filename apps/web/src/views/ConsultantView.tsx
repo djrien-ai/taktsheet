@@ -45,7 +45,6 @@ import {
   Search,
   Send,
   ShieldAlert,
-  Sparkles,
   Trash2,
   Undo2,
   Zap
@@ -1031,15 +1030,15 @@ export function ConsultantView({
     <div className="space-y-4 pb-20">
       {/* Approver Edit Mode Banner */}
       {approverEditMode && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-purple-200 bg-purple-950 px-5 py-3.5 text-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-sidebar-dark px-5 py-3.5 text-white shadow-sm">
           <div className="flex items-center gap-3">
-            <Sparkles className="h-5 w-5 text-purple-300" />
+            <FileText className="h-5 w-5 text-sky-300" />
             <div>
               <div className="text-sm font-semibold">
                 Approver Edit Mode · {activeUser?.fullName} ({formatPeriodLabel(periodYm)})
               </div>
-              <div className="text-xs text-purple-200">
-                Changes update only the working copy. The consultant's original submitted snapshot remains immutable.
+              <div className="text-xs text-slate-300">
+                Changes update only the working copy. The consultant’s original submitted snapshot remains immutable.
               </div>
             </div>
           </div>
@@ -1176,8 +1175,8 @@ export function ConsultantView({
             >
               {/* SVG Circular Gauge */}
               <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-                <svg className="h-14 w-14 -rotate-90" viewBox="0 0 36 36">
-                  <circle cx="18" cy="18" r="15.9155" fill="none" stroke="#f1f5f9" strokeWidth="3.2" />
+                <svg className="h-14 w-14 -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
+                  <circle cx="18" cy="18" r="15.9155" fill="none" stroke="var(--color-surface-raised)" strokeWidth="3.2" />
                   <circle
                     cx="18"
                     cy="18"
@@ -1196,7 +1195,7 @@ export function ConsultantView({
 
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+                  <span className="text-xs font-medium text-slate-500">
                     Weighted PO Budget {detail.poBudget ? `· ${detail.poBudget.poNumber}` : ""}
                   </span>
                   <span className="text-xs text-slate-500">
@@ -1224,12 +1223,12 @@ export function ConsultantView({
             {/* Mini Daily Spark-Bar Chart + Expand 7 KPIs */}
             <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs lg:col-span-5">
               <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 uppercase">
-                  <span>Daily Pace ({workingDaysFilled}/{workingDays.length} days)</span>
+                <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                  <span>Daily pace ({workingDaysFilled}/{workingDays.length} days)</span>
                   <button
                     type="button"
                     onClick={() => setShowAllKpis((v) => !v)}
-                    className="inline-flex items-center gap-0.5 font-semibold text-slate-600 normal-case hover:text-slate-900"
+                    className="inline-flex items-center gap-0.5 font-semibold text-slate-600 hover:text-slate-900"
                   >
                     {showAllKpis ? "Less" : "7 KPIs"}
                     {showAllKpis ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
@@ -1246,7 +1245,7 @@ export function ConsultantView({
                     return (
                       <div key={d} className="group relative flex h-full flex-1 flex-col justify-end" title={`${d}: ${formatCompactHours(h)}h${isHol ? ` (${holidays[d]})` : ""}`}>
                         <div
-                          className={`w-full rounded-t-xs transition-all ${
+                          className={`w-full rounded-t-xs transition-colors duration-150 ${
                             h > 24.005
                               ? "bg-rose-500"
                               : h > cap + 0.005
@@ -1280,7 +1279,7 @@ export function ConsultantView({
                 { label: "Open Issues", value: String(errorCount), cls: errorCount > 0 ? "text-rose-600" : "text-emerald-700" }
               ].map((k) => (
                 <div key={k.label} className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
-                  <div className="text-[10px] font-semibold text-slate-400 uppercase">{k.label}</div>
+                  <div className="text-[11px] font-medium text-slate-500">{k.label}</div>
                   <div className={`tabular-nums mt-0.5 text-sm font-bold ${k.cls}`}>{k.value}</div>
                 </div>
               ))}
@@ -1420,7 +1419,7 @@ export function ConsultantView({
                   Tariff
                 </th>
                 <th
-                  className={`sticky z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-right font-semibold shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                  className={`sticky z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-right font-semibold sticky-col-shadow ${
                     gridMode === "MONTH"
                       ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2"
                       : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
@@ -1442,7 +1441,7 @@ export function ConsultantView({
                         holidayName ? "bg-amber-50 text-amber-800" : wknd ? "bg-slate-100/70 text-slate-400" : "text-slate-600"
                       }`}
                     >
-                      <div className="text-[10px] uppercase opacity-75">{WEEKDAY_SHORT[dow]}</div>
+                      <div className="text-[11px] font-medium opacity-75">{WEEKDAY_SHORT[dow]}</div>
                       <div className="tabular-nums text-xs font-bold">{Number(d.slice(8, 10))}</div>
                     </th>
                   );
@@ -1535,7 +1534,7 @@ export function ConsultantView({
                     </td>
 
                     <td
-                      className={`tabular-nums sticky z-10 border-r border-slate-200/70 py-2 text-right font-semibold text-slate-600 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                      className={`tabular-nums sticky z-10 border-r border-slate-200/70 py-2 text-right font-semibold text-slate-600 sticky-col-shadow ${
                         gridMode === "MONTH"
                           ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
                           : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
@@ -1710,15 +1709,15 @@ export function ConsultantView({
               {/* Daily Total Footer Row */}
               <tr className="border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
                 <td
-                  className={`sticky left-0 z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-[11px] tracking-wide text-slate-500 uppercase ${
+                  className={`sticky left-0 z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-600 ${
                     gridMode === "MONTH" ? "px-3" : "px-4"
                   }`}
                   colSpan={2}
                 >
-                  Daily Total
+                  Daily total
                 </td>
                 <td
-                  className={`tabular-nums sticky z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-right shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                  className={`tabular-nums sticky z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-right sticky-col-shadow ${
                     gridMode === "MONTH"
                       ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
                       : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
@@ -1766,7 +1765,7 @@ export function ConsultantView({
 
       {/* STICKY FLOATING ACTION BAR */}
       {detail && (
-        <div className="no-print sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white/95 px-5 py-3 shadow-lg backdrop-blur-sm">
+        <div className="no-print sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3 shadow-md">
           <div className="relative flex items-center gap-3">
             <button
               type="button"
@@ -1787,9 +1786,9 @@ export function ConsultantView({
             </span>
 
             {showIssuesPopover && (
-              <div className="absolute bottom-12 left-0 w-96 max-w-[90vw] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl">
+              <div className="modal-surface absolute bottom-12 left-0 w-96 max-w-[90vw] rounded-2xl border border-slate-200 bg-white p-4">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-900 uppercase">Validation Check</span>
+                  <span className="text-xs font-semibold text-slate-900">Validation check</span>
                   <button type="button" onClick={() => setShowIssuesPopover(false)} className="text-xs text-slate-400 hover:text-slate-700">
                     Close
                   </button>
@@ -1916,14 +1915,14 @@ export function ConsultantView({
       {/* Add Prior-Month Correction Line Modal (Feature 5) */}
       {priorCorrOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setPriorCorrOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Add Prior-Month Correction Row"
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="modal-surface w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-semibold text-slate-900">Add Prior-Month Correction Row</h3>
@@ -1992,23 +1991,23 @@ export function ConsultantView({
       {/* Ask for Correction Modal */}
       {correctionOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setCorrectionOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Request Post-Release Correction"
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="modal-surface w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-semibold text-slate-900">Request Post-Release Correction</h3>
-            <p className="mt-1 text-xs text-slate-500">Flags a priority badge for your Team Lead without unlocking hours prematurely.</p>
+            <p className="mt-1 text-xs text-slate-500">Flags a priority badge for your Team Lead without reopening hours prematurely.</p>
             <textarea
               rows={3}
               value={correctionComment}
               onChange={(e) => setCorrectionComment(e.target.value)}
-              placeholder="Describe what needs to be adjusted..."
+              placeholder="Describe what needs to be adjusted…"
               className="mt-3 w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-slate-400 focus:outline-none"
             />
             <div className="mt-4 flex justify-end gap-2">

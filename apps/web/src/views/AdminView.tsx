@@ -35,7 +35,6 @@ import {
   Save,
   Search,
   ShieldCheck,
-  Sparkles,
   Unlock,
   Upload,
   X
@@ -613,7 +612,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 type="button"
                 disabled={busy || deltaPreview.length === 0}
                 onClick={handleExecuteExport}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
                 <Download className="h-3.5 w-3.5" />
                 Commit &amp; Download CSV ({deltaPreview.length} {deltaPreview.length === 1 ? "line" : "lines"})
@@ -822,9 +821,9 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Timesheet Operations, Unlock &amp; Bulk Upload</h1>
+              <h1 className="text-xl font-bold tracking-tight text-slate-900">Timesheet Operations, Reopen &amp; Bulk Upload</h1>
               <p className="text-xs text-slate-500">
-                Inspect consultant timesheets, execute audited unlock/replay overrides, or bulk upload CSV/Excel hours across periods.
+                Inspect consultant timesheets, execute audited reopen/replay overrides, or bulk upload CSV/Excel hours across periods.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -850,7 +849,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                   setTsBulkResult(null);
                   setTsBulkOpen(true);
                 }}
-                className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs"
+                className="btn-brand inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold shadow-xs"
               >
                 <Upload className="h-3.5 w-3.5" /> Bulk Upload Timesheets (CSV / Excel)
               </button>
@@ -1124,14 +1123,14 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
       {/* BULK EXCEL PO PASTE MODAL */}
       {bulkOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setBulkOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Bulk Paste PO Budgets"
         >
           <div
-            className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            className="modal-surface flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -1157,9 +1156,9 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 <button
                   type="button"
                   onClick={() => setBulkText(EXCEL_SAMPLE)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand"
                 >
-                  <Sparkles className="h-3.5 w-3.5" /> Load Realistic Excel Sample
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Load Realistic Excel Sample
                 </button>
               </div>
 
@@ -1167,7 +1166,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 rows={6}
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
-                placeholder="Paste rows straight from Microsoft Excel..."
+                placeholder="Paste rows straight from Microsoft Excel…"
                 className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs focus:border-slate-400 focus:outline-none"
               />
 
@@ -1235,14 +1234,14 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
       {/* MANDATORY AUDIT REASON MODAL FOR 1-CLICK ADMIN OVERRIDES (Feature 7) */}
       {pendingAction && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setPendingAction(null)}
           role="dialog"
           aria-modal="true"
           aria-label="Confirm Audited Override"
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="modal-surface w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-bold text-slate-900">
@@ -1259,7 +1258,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 autoFocus
                 value={actionReason}
                 onChange={(e) => setActionReason(e.target.value)}
-                placeholder="Explain why this administrative override is required..."
+                placeholder="Explain why this administrative override is required…"
                 className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-slate-400 focus:outline-none"
               />
             </div>
@@ -1287,14 +1286,14 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
       {/* ADMIN BULK TIMESHEET CSV / EXCEL UPLOAD MODAL (Feature 6) */}
       {tsBulkOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setTsBulkOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Bulk Upload Timesheets"
         >
           <div
-            className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            className="modal-surface flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
@@ -1542,7 +1541,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                     type="button"
                     disabled={busy || tsBulkPreview.validGroupCount === 0}
                     onClick={handleCommitBulkTimesheets}
-                    className="btn-brand rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
+                    className="btn-brand whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
                   >
                     Commit {tsBulkPreview.validGroupCount} Consultant-Month(s)
                   </button>

@@ -95,7 +95,7 @@ export function BrandingView({ adapter, bootstrap, actorId, onRefreshBootstrap, 
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">Branding &amp; Theme Studio</h1>
           <p className="text-xs text-slate-500">
-            Customize your organization's logo, accent color, sidebar appearance, and regional holiday calendar.
+            Customize your organization’s logo, accent color, sidebar appearance, and regional holiday calendar.
           </p>
         </div>
         <button
@@ -263,7 +263,7 @@ export function BrandingView({ adapter, bootstrap, actorId, onRefreshBootstrap, 
             <div className="flex h-64">
               <div
                 className={`flex w-44 flex-col justify-between p-4 ${
-                  sidebarStyle === "DARK" ? "bg-[#0B1120] text-white" : "border-r border-slate-200 bg-white text-slate-900"
+                  sidebarStyle === "DARK" ? "bg-sidebar-dark text-white" : "border-r border-slate-200 bg-white text-slate-900"
                 }`}
               >
                 <div className="flex items-center gap-2.5">
@@ -271,7 +271,7 @@ export function BrandingView({ adapter, bootstrap, actorId, onRefreshBootstrap, 
                     <img src={logoDataUrl} alt="Logo" className="h-8 w-8 rounded-lg bg-white object-contain p-0.5" />
                   ) : (
                     <div
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-black text-white"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-xs font-semibold text-white"
                       style={{ backgroundColor: primaryColor }}
                     >
                       {companyName.slice(0, 2).toUpperCase()}

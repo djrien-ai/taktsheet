@@ -237,12 +237,12 @@ export function InspectionModal({
                 className="h-10 w-10 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
               />
             ) : (
-              <div className="btn-brand flex h-10 w-10 items-center justify-center rounded-lg text-sm font-black">
+              <div className="btn-brand flex h-10 w-10 items-center justify-center rounded-lg text-sm font-semibold">
                 TS
               </div>
             )}
             <div>
-              <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+              <div className="text-[11px] font-medium text-slate-500">
                 {tenant.name} · {printMode === "EXTERNAL" ? "External-Safe Timesheet Summary" : "Internal Timesheet Breakdown"}
               </div>
               <div className="mt-0.5 flex items-center gap-2">
@@ -259,8 +259,8 @@ export function InspectionModal({
           </div>
 
           <div className="text-right">
-            <div className="text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-              Total Worked Hours
+            <div className="text-[11px] font-medium text-slate-500">
+              Total worked hours
             </div>
             <div className="tabular-nums text-2xl font-bold text-slate-900">
               {detail.baseTotal.toFixed(2)} h
@@ -280,8 +280,8 @@ export function InspectionModal({
         {printMode === "EXTERNAL" ? (
           <>
             <div className="rounded-lg border border-slate-300">
-              <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold tracking-wide text-slate-600 uppercase">
-                Daily Worked Hours Summary (Internal Project Codes, Cost Centers &amp; Tariffs Redacted)
+              <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
+                Daily worked hours summary (internal project codes, cost centers &amp; tariffs redacted)
               </div>
               <table className="w-full table-fixed border-collapse text-[8.5px]">
                 <thead>
@@ -385,8 +385,8 @@ export function InspectionModal({
             {/* External Validation Stamp */}
             <div className="print-avoid-break grid grid-cols-2 gap-4 pt-2 text-xs">
               <div className="space-y-1 rounded-lg border border-slate-300 bg-slate-50/60 p-3">
-                <div className="text-[11px] font-bold tracking-wide text-slate-800 uppercase">
-                  Digital Submission &amp; Approval Validation Stamp
+                <div className="text-[11px] font-semibold text-slate-800">
+                  Digital submission &amp; approval validation stamp
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Status:</span>
@@ -402,13 +402,13 @@ export function InspectionModal({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Document Version:</span>
-                  <span className="font-mono">v{detail.header.version}</span>
+                  <span className="tabular-nums font-medium">v{detail.header.version}</span>
                 </div>
               </div>
 
               <div className="flex flex-col justify-between rounded-lg border border-slate-300 p-3 text-[11px] text-slate-600">
                 <div>
-                  <div className="font-bold text-slate-800 uppercase">External Distribution Notice</div>
+                  <div className="font-semibold text-slate-800">External distribution notice</div>
                   <p className="mt-1">
                     This certificate confirms total daily hours recorded in{" "}
                     {hasWhiteLabel ? tenant.name : "TaktSheet"} for{" "}
@@ -544,7 +544,7 @@ export function InspectionModal({
               </div>
 
               <div className="space-y-1.5 rounded-lg border border-slate-300 bg-slate-50/70 p-3">
-                <div className="font-bold text-slate-900 uppercase">Internal Audit &amp; PO Ledger Stamp</div>
+                <div className="font-semibold text-slate-900">Internal audit &amp; PO ledger stamp</div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Purchase Order:</span>
                   <span className="font-mono">
@@ -569,7 +569,7 @@ export function InspectionModal({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Dual-Snapshot Diffs:</span>
-                  <span className="font-mono">{diffs.length === 0 ? "Exact match" : `${diffs.length} Lead diff(s)`} · v{detail.header.version}</span>
+                  <span className="tabular-nums font-medium">{diffs.length === 0 ? "Exact match" : `${diffs.length} Lead diff(s)`} · v{detail.header.version}</span>
                 </div>
                 {detail.header.lastComment && (
                   <div className="rounded border border-amber-200 bg-amber-50 p-1.5 text-amber-900">
@@ -588,14 +588,14 @@ export function InspectionModal({
   return (
     <>
       <div
-        className="no-print fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs"
+        className="no-print fixed inset-0 z-50 flex justify-end bg-slate-950/45"
         onClick={onClose}
         role="dialog"
         aria-modal="true"
         aria-label={`Timesheet inspection for ${user?.fullName ?? "consultant"}`}
       >
         <div
-          className="flex h-full w-full max-w-6xl flex-col bg-white shadow-2xl"
+          className="modal-surface flex h-full w-full max-w-6xl flex-col bg-white"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Crisp Drawer Header */}
@@ -608,7 +608,7 @@ export function InspectionModal({
                   className="h-9 w-9 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
                 />
               ) : (
-                <div className="btn-brand flex h-9 w-9 items-center justify-center rounded-lg text-xs font-black">
+                <div className="btn-brand flex h-9 w-9 items-center justify-center rounded-lg text-xs font-semibold">
                   TS
                 </div>
               )}
@@ -718,7 +718,7 @@ export function InspectionModal({
 
                 {diffs.length === 0 ? (
                   <div className="mt-3 rounded-lg border border-purple-100 bg-white p-6 text-center text-xs text-slate-500">
-                    No differences between the consultant's original submission and the current working copy.
+                    No differences between the consultant’s original submission and the current working copy.
                   </div>
                 ) : (
                   <div className="mt-3 overflow-x-auto rounded-lg border border-purple-200 bg-white">
@@ -900,7 +900,7 @@ export function InspectionModal({
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500">Concurrency Lock:</span>
-                      <span className="font-mono">v{detail.header.version}</span>
+                      <span className="tabular-nums font-medium">v{detail.header.version}</span>
                     </div>
                     {detail.header.lastComment && (
                       <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-amber-900">
@@ -919,7 +919,7 @@ export function InspectionModal({
               <button
                 type="button"
                 onClick={() => triggerPrint("EXTERNAL")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                 title="A4 Landscape PDF with daily totals only (hides internal project codes, cost centers, and tariffs)"
               >
                 <FileCheck2 className="h-3.5 w-3.5" /> External-Safe PDF (Daily Totals)
@@ -927,7 +927,7 @@ export function InspectionModal({
               <button
                 type="button"
                 onClick={() => triggerPrint("INTERNAL")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                 title="A4 Landscape PDF with full booking object matrix, tariff breakdown, and audit stamp"
               >
                 <Printer className="h-3.5 w-3.5" /> Internal Detailed PDF (Full Matrix)
