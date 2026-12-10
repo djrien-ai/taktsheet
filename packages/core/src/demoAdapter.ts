@@ -637,6 +637,21 @@ export class DemoStorageAdapter implements StorageAdapter {
         )
       ].sort();
 
+      const advisories = validateTimesheet({
+        periodYm: header.periodYm,
+        todayIso: todayIso(),
+        role: "APPROVER",
+        action: "APPROVE",
+        lines: detail.activeLines,
+        costObjects: this.state.costObjects,
+        serviceCodes: this.state.serviceCodes,
+        periodCutoff: detail.periodCutoff,
+        poBudget: detail.poBudget,
+        params: this.state.systemParameters,
+        country: this.state.tenant.holidayCountry,
+        bypassCutoff: true
+      }).filter((i) => i.severity === "WARNING");
+
       const row: ApprovalWorklistRow = {
         headerId: header.id,
         userId: user.id,
@@ -655,7 +670,9 @@ export class DemoStorageAdapter implements StorageAdapter {
         submittedAt: header.submittedAt,
         lastComment: header.lastComment,
         editedByApprover: header.editedByApprover,
-        correctionPeriods
+        correctionPeriods,
+        advisoryCount: advisories.length,
+        advisories
       };
 
       if (filter.search?.trim()) {
@@ -759,6 +776,15 @@ export class DemoStorageAdapter implements StorageAdapter {
     poItem: string,
     actorId: string
   ): Promise<PoBudget> {
+    if (!userId || !userId.trim()) {
+      throw new Error("Consultant selection is required.");
+    }
+    if (!/^\d{6}$/.test(periodYm) || Number(periodYm.slice(4, 6)) < 1 || Number(periodYm.slice(4, 6)) > 12) {
+      throw new Error(`Invalid period "${periodYm}". Expected YYYYMM.`);
+    }
+    if (typeof allocatedHours !== "number" || !Number.isFinite(allocatedHours) || allocatedHours < 0) {
+      throw new Error("Allocated hours must be a number greater than or equal to 0.");
+    }
     const existing = this.state.poBudgets.find(
       (b) => b.tenantId === tenantId && b.userId === userId && b.periodYm === periodYm
     );
@@ -793,7 +819,7 @@ export class DemoStorageAdapter implements StorageAdapter {
 
     for (const r of rows) {
       const user = userByEmpId.get(r.externalEmpId.toUpperCase());
-      if (!user || r.allocatedHours < 0) {
+      if (!user || typeof r.allocatedHours !== "number" || !Number.isFinite(r.allocatedHours) || r.allocatedHours < 0) {
         skipped++;
         continue;
       }

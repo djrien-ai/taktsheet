@@ -153,6 +153,19 @@ function cloneRows(rows: GridRow[]): GridRow[] {
   return rows.map((r) => ({ ...r, hoursByDate: { ...r.hoursByDate } }));
 }
 
+function normalizeLinesKey(
+  lines: Pick<TimesheetLineInput, "workDate" | "costObjectId" | "serviceCode" | "hours" | "correctionPeriod">[]
+): string {
+  return lines
+    .filter((l) => round2(l.hours) !== 0)
+    .map(
+      (l) =>
+        `${l.workDate}|${l.costObjectId}|${l.serviceCode}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}|${round2(l.hours).toFixed(2)}`
+    )
+    .sort()
+    .join(";");
+}
+
 export function ConsultantView({
   adapter,
   bootstrap,
@@ -198,9 +211,97 @@ export function ConsultantView({
   const [showIssuesPopover, setShowIssuesPopover] = useState(false);
   const [vhRowId, setVhRowId] = useState<string | null>(null);
   const [inspectOpen, setInspectOpen] = useState(false);
+  const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false);
   const [correctionOpen, setCorrectionOpen] = useState(false);
   const [correctionComment, setCorrectionComment] = useState("");
   const [myMonths, setMyMonths] = useState<TimesheetDetail[]>([]);
+  const [saveStatus, setSaveStatus] = useState<"IDLE" | "SAVING" | "SAVED" | "ERROR">("IDLE");
+
+  const detailRef = useRef<TimesheetDetail | null>(null);
+  const rowsRef = useRef<GridRow[]>(rows);
+  const undoStackRef = useRef<GridRow[][]>(undoStack);
+  const redoStackRef = useRef<GridRow[][]>(redoStack);
+  const hasCellErrorsRef = useRef(false);
+  const isPeriodLockedRef = useRef(true);
+  const approverEditModeRef = useRef(approverEditMode);
+  const activeTargetRef = useRef({ userId: activeUserId, periodYm });
+  const inFlightSaveRef = useRef<Promise<TimesheetDetail | null> | null>(null);
+  const pendingAutosaveRef = useRef(false);
+  const explicitActionActiveRef = useRef(false);
+
+  detailRef.current = detail;
+  rowsRef.current = rows;
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
+  approverEditModeRef.current = approverEditMode;
+  activeTargetRef.current = { userId: activeUserId, periodYm };
+
+  const runAutosave = useCallback(
+    async (explicitRows?: GridRow[], ignoreCellErrorRef = false): Promise<TimesheetDetail | null> => {
+      if (explicitActionActiveRef.current) return null;
+      const currentDetail = detailRef.current;
+      if (!currentDetail || isPeriodLockedRef.current || approverEditModeRef.current) return null;
+      if (!ignoreCellErrorRef && hasCellErrorsRef.current) return null;
+
+      const candidateRows = explicitRows ?? rowsRef.current;
+      const candidateLines = gridRowsToLines(candidateRows);
+      if (normalizeLinesKey(candidateLines) === normalizeLinesKey(currentDetail.activeLines)) {
+        return currentDetail;
+      }
+
+      if (inFlightSaveRef.current) {
+        pendingAutosaveRef.current = true;
+        return inFlightSaveRef.current;
+      }
+
+      const target = { ...activeTargetRef.current };
+      setSaveStatus("SAVING");
+
+      const promise = (async (): Promise<TimesheetDetail | null> => {
+        try {
+          const saved = await adapter.saveDraft({
+            tenantId: DEFAULT_TENANT_ID,
+            userId: target.userId,
+            periodYm: target.periodYm,
+            expectedVersion: currentDetail.header.version,
+            actorId,
+            actorRole,
+            lines: candidateLines
+          });
+          if (activeTargetRef.current.userId !== target.userId || activeTargetRef.current.periodYm !== target.periodYm) {
+            return null;
+          }
+          detailRef.current = saved;
+          setDetail(saved);
+          setIssues([]);
+          setSaveStatus("SAVED");
+          return saved;
+        } catch (e) {
+          if (activeTargetRef.current.userId === target.userId && activeTargetRef.current.periodYm === target.periodYm) {
+            if (e instanceof ValidationFailedError) setIssues(e.issues);
+            setSaveStatus("ERROR");
+            pendingAutosaveRef.current = false;
+          }
+          return null;
+        } finally {
+          inFlightSaveRef.current = null;
+          if (
+            !explicitActionActiveRef.current &&
+            pendingAutosaveRef.current &&
+            activeTargetRef.current.userId === target.userId &&
+            activeTargetRef.current.periodYm === target.periodYm
+          ) {
+            pendingAutosaveRef.current = false;
+            void runAutosave();
+          }
+        }
+      })();
+
+      inFlightSaveRef.current = promise;
+      return promise;
+    },
+    [actorId, actorRole, adapter]
+  );
 
   const activeUser = useMemo(
     () => bootstrap.users.find((u) => u.id === activeUserId) ?? bootstrap.users[0],
@@ -230,67 +331,96 @@ export function ConsultantView({
     [bootstrap.tenant.holidayCountry, periodYm]
   );
 
-  const commitRowsChange = useCallback((updater: (prev: GridRow[]) => GridRow[]) => {
-    setRows((prev) => {
+  const commitRowsChange = useCallback(
+    (updater: (prev: GridRow[]) => GridRow[], options?: { autosave?: boolean }) => {
+      const prev = rowsRef.current;
       const next = updater(prev);
-      setUndoStack((u) => [...u.slice(-29), cloneRows(prev)]);
+      const nextUndo = [...undoStackRef.current.slice(-29), cloneRows(prev)];
+      rowsRef.current = next;
+      undoStackRef.current = nextUndo;
+      redoStackRef.current = [];
+      setRows(next);
+      setUndoStack(nextUndo);
       setRedoStack([]);
-      return next;
-    });
-    setIssues([]);
-  }, []);
+      setIssues([]);
+      setSaveStatus("IDLE");
+      if (options?.autosave !== false) {
+        void runAutosave(next);
+      }
+    },
+    [runAutosave]
+  );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((u) => {
-      if (u.length === 0) return u;
-      const previous = u[u.length - 1];
-      setRows((cur) => {
-        setRedoStack((r) => [...r, cloneRows(cur)]);
-        return previous;
-      });
-      setDraftCellText({});
-      setCellErrors({});
-      return u.slice(0, -1);
-    });
-  }, []);
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    const nextUndo = stack.slice(0, -1);
+    const nextRedo = [...redoStackRef.current, cloneRows(rowsRef.current)];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    rowsRef.current = previous;
+    hasCellErrorsRef.current = false;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    setRows(previous);
+    setDraftCellText({});
+    setCellErrors({});
+    setIssues([]);
+    setSaveStatus("IDLE");
+    void runAutosave(previous, true);
+  }, [runAutosave]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((r) => {
-      if (r.length === 0) return r;
-      const next = r[r.length - 1];
-      setRows((cur) => {
-        setUndoStack((u) => [...u, cloneRows(cur)]);
-        return next;
-      });
-      setDraftCellText({});
-      setCellErrors({});
-      return r.slice(0, -1);
-    });
-  }, []);
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const next = stack[stack.length - 1];
+    const nextRedo = stack.slice(0, -1);
+    const nextUndo = [...undoStackRef.current, cloneRows(rowsRef.current)];
+    redoStackRef.current = nextRedo;
+    undoStackRef.current = nextUndo;
+    rowsRef.current = next;
+    hasCellErrorsRef.current = false;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    setRows(next);
+    setDraftCellText({});
+    setCellErrors({});
+    setIssues([]);
+    setSaveStatus("IDLE");
+    void runAutosave(next, true);
+  }, [runAutosave]);
 
   const resolveEffectiveRowDate = (isoDate: string, cp: string | null): string => {
     if (!cp) return isoDate;
     return `${cp.slice(0, 4)}-${cp.slice(4, 6)}-${isoDate.slice(8, 10)}`;
   };
 
-  // Escape dismiss for Prior-Month Correction & Ask Correction modals
+  // Escape dismiss for Prior-Month Correction, Release Confirm & Ask Correction modals
   useEffect(() => {
-    if (!priorCorrOpen && !correctionOpen) return;
+    if (!priorCorrOpen && !correctionOpen && !releaseConfirmOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        if (priorCorrOpen) setPriorCorrOpen(false);
-        if (correctionOpen) setCorrectionOpen(false);
+        if (releaseConfirmOpen) setReleaseConfirmOpen(false);
+        else if (priorCorrOpen) setPriorCorrOpen(false);
+        else if (correctionOpen) setCorrectionOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [correctionOpen, priorCorrOpen]);
+  }, [correctionOpen, priorCorrOpen, releaseConfirmOpen]);
 
   const loadTimesheet = useCallback(async () => {
     setBusy(true);
     setIssues([]);
     setShowIssuesPopover(false);
+    setReleaseConfirmOpen(false);
+    setSaveStatus("IDLE");
+    pendingAutosaveRef.current = false;
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    hasCellErrorsRef.current = false;
     setUndoStack([]);
     setRedoStack([]);
     setDraftCellText({});
@@ -298,14 +428,20 @@ export function ConsultantView({
     setPriorCorrYm(shiftPeriodYm(periodYm, -1));
     try {
       const data = await adapter.getTimesheet(DEFAULT_TENANT_ID, activeUserId, periodYm);
+      if (activeTargetRef.current.userId !== activeUserId || activeTargetRef.current.periodYm !== periodYm) {
+        return;
+      }
+      detailRef.current = data;
       setDetail(data);
       const mapped = linesToGridRows(data.activeLines);
       if (mapped.length === 0) {
         const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
         const initRow: GridRow = { rowId: `r-init-${Date.now()}`, costObjectId: defaultCo, serviceCode: "STD", correctionPeriod: null, hoursByDate: {} };
+        rowsRef.current = [initRow];
         setRows([initRow]);
         setActiveRowId(initRow.rowId);
       } else {
+        rowsRef.current = mapped;
         setRows(mapped);
         setActiveRowId(mapped[0].rowId);
       }
@@ -356,6 +492,7 @@ export function ConsultantView({
 
   const cellErrorEntries = useMemo(() => Object.entries(cellErrors), [cellErrors]);
   const hasCellErrors = cellErrorEntries.length > 0;
+  hasCellErrorsRef.current = hasCellErrors;
 
   const combinedIssues = useMemo(() => {
     const base = issues.length > 0 ? issues : liveIssues;
@@ -416,11 +553,12 @@ export function ConsultantView({
     if (approverEditMode) return detail.header.status !== "RELEASED" && detail.header.status !== "CORRECTION_REQ";
     return (detail.header.status !== "DRAFT" && detail.header.status !== "REOPENED") || Boolean(detail.periodCutoff && !detail.periodCutoff.isOpen);
   }, [approverEditMode, detail]);
+  isPeriodLockedRef.current = isPeriodLocked;
 
   // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y shortcut (scoped to unlocked grid when no modal is open)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isPeriodLocked || vhRowId !== null || inspectOpen || priorCorrOpen || correctionOpen) return;
+      if (isPeriodLocked || vhRowId !== null || inspectOpen || priorCorrOpen || correctionOpen || releaseConfirmOpen) return;
       const activeEl = document.activeElement;
       if (activeEl?.tagName === "TEXTAREA") return;
       if (activeEl?.tagName === "INPUT" && !activeEl.hasAttribute("data-grid-row")) return;
@@ -436,7 +574,7 @@ export function ConsultantView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [correctionOpen, handleRedo, handleUndo, inspectOpen, isPeriodLocked, priorCorrOpen, vhRowId]);
+  }, [correctionOpen, handleRedo, handleUndo, inspectOpen, isPeriodLocked, priorCorrOpen, releaseConfirmOpen, vhRowId]);
 
   const clearCellsDraftState = useCallback((keysToClear: string[]) => {
     if (keysToClear.length === 0) return;
@@ -537,19 +675,23 @@ export function ConsultantView({
         return next;
       });
 
-      const currentRow = rows.find((r) => r.rowId === rowId);
+      const currentRows = rowsRef.current;
+      const currentRow = currentRows.find((r) => r.rowId === rowId);
       const currentVal = currentRow?.hoursByDate[isoDate] ?? 0;
 
       if (Math.abs(parsed.value - currentVal) > 0.001) {
-        commitRowsChange((prev) =>
-          prev.map((r) => {
-            if (r.rowId !== rowId) return r;
-            const nextHours = { ...r.hoursByDate };
-            if (parsed.empty || parsed.value === 0) delete nextHours[isoDate];
-            else nextHours[isoDate] = parsed.value;
-            return { ...r, hoursByDate: nextHours };
-          })
-        );
+        const nextRows = currentRows.map((r) => {
+          if (r.rowId !== rowId) return r;
+          const nextHours = { ...r.hoursByDate };
+          if (parsed.empty || parsed.value === 0) delete nextHours[isoDate];
+          else nextHours[isoDate] = parsed.value;
+          return { ...r, hoursByDate: nextHours };
+        });
+        commitRowsChange(() => nextRows, { autosave: false });
+        const remainingCellErrors = Object.keys(cellErrors).filter((k) => k !== cellKey).length;
+        if (remainingCellErrors === 0) {
+          void runAutosave(nextRows, true);
+        }
       }
 
       if (parsed.convertedFromHm) {
@@ -557,7 +699,7 @@ export function ConsultantView({
       }
       return true;
     },
-    [commitRowsChange, draftCellText, onToast, rows]
+    [cellErrors, commitRowsChange, draftCellText, onToast, runAutosave]
   );
 
   const handleCellKeyDown = (
@@ -792,65 +934,109 @@ export function ConsultantView({
   };
 
   const handleSave = async () => {
-    if (!detail) return;
+    if (!detailRef.current) return;
     if (hasCellErrors) {
       onToast("Fix invalid hour entries (red cells) before saving.", "error");
       setShowIssuesPopover(true);
       return;
     }
     setBusy(true);
+    explicitActionActiveRef.current = true;
+    pendingAutosaveRef.current = false;
     try {
+      if (inFlightSaveRef.current) {
+        await inFlightSaveRef.current;
+      }
+      const latestDetail = detailRef.current;
+      if (!latestDetail) return;
+      const latestLines = gridRowsToLines(rowsRef.current);
       const saved = await adapter.saveDraft({
         tenantId: DEFAULT_TENANT_ID,
         userId: activeUserId,
         periodYm,
-        expectedVersion: detail.header.version,
+        expectedVersion: latestDetail.header.version,
         actorId,
         actorRole,
-        lines: flatLines
+        lines: latestLines
       });
+      detailRef.current = saved;
       setDetail(saved);
       const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
-      setRows((prev) => pruneEmptyCorrectionRows(prev, defaultCo));
+      setRows((prev) => {
+        const pruned = pruneEmptyCorrectionRows(prev, defaultCo);
+        rowsRef.current = pruned;
+        return pruned;
+      });
       setIssues([]);
+      setSaveStatus("SAVED");
       onToast("Draft saved & verified.", "success");
     } catch (e) {
       if (e instanceof ValidationFailedError) setIssues(e.issues);
+      setSaveStatus("ERROR");
       onToast(e instanceof Error ? e.message : "Save failed", "error");
       setShowIssuesPopover(true);
     } finally {
+      explicitActionActiveRef.current = false;
       setBusy(false);
     }
   };
 
-  const handleRelease = async () => {
-    if (!detail) return;
+  const handleOpenReleaseConfirm = () => {
+    if (!detailRef.current) return;
     if (hasCellErrors) {
       onToast("Fix invalid hour entries (red cells) before releasing.", "error");
       setShowIssuesPopover(true);
       return;
     }
+    setReleaseConfirmOpen(true);
+  };
+
+  const handleConfirmRelease = async () => {
+    if (!detailRef.current) return;
+    if (hasCellErrors) {
+      onToast("Fix invalid hour entries (red cells) before releasing.", "error");
+      setReleaseConfirmOpen(false);
+      setShowIssuesPopover(true);
+      return;
+    }
     setBusy(true);
+    explicitActionActiveRef.current = true;
+    pendingAutosaveRef.current = false;
     try {
+      if (inFlightSaveRef.current) {
+        await inFlightSaveRef.current;
+      }
+      const latestDetail = detailRef.current;
+      if (!latestDetail) return;
+      const latestLines = gridRowsToLines(rowsRef.current);
       const released = await adapter.releaseMonth({
         tenantId: DEFAULT_TENANT_ID,
         userId: activeUserId,
         periodYm,
-        expectedVersion: detail.header.version,
+        expectedVersion: latestDetail.header.version,
         actorId,
         actorRole,
-        lines: flatLines
+        lines: latestLines
       });
+      detailRef.current = released;
       setDetail(released);
       const defaultCo = bootstrap.costObjects.find((c) => c.status === "ACTIVE")?.id ?? "";
-      setRows((prev) => pruneEmptyCorrectionRows(prev, defaultCo));
+      setRows((prev) => {
+        const pruned = pruneEmptyCorrectionRows(prev, defaultCo);
+        rowsRef.current = pruned;
+        return pruned;
+      });
       setIssues([]);
+      setSaveStatus("SAVED");
+      setReleaseConfirmOpen(false);
       onToast("Month released! Immutable consultant snapshot frozen for audit.", "success");
     } catch (e) {
       if (e instanceof ValidationFailedError) setIssues(e.issues);
+      setReleaseConfirmOpen(false);
       onToast(e instanceof Error ? e.message : "Release blocked by validation rules", "error");
       setShowIssuesPopover(true);
     } finally {
+      explicitActionActiveRef.current = false;
       setBusy(false);
     }
   };
@@ -917,17 +1103,37 @@ export function ConsultantView({
     }
   };
 
+  const flatLinesSig = useMemo(() => normalizeLinesKey(flatLines), [flatLines]);
+  const savedLinesSig = useMemo(() => (detail ? normalizeLinesKey(detail.activeLines) : ""), [detail]);
+
   const isDirty = useMemo(() => {
     if (!detail) return false;
     if (Object.keys(draftCellText).length > 0) return true;
-    const normalize = (lines: Pick<TimesheetLineInput, "workDate" | "costObjectId" | "serviceCode" | "hours" | "correctionPeriod">[]) =>
-      lines
-        .filter((l) => round2(l.hours) !== 0)
-        .map((l) => `${l.workDate}|${l.costObjectId}|${l.serviceCode}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}|${round2(l.hours).toFixed(2)}`)
-        .sort()
-        .join(";");
-    return normalize(flatLines) !== normalize(detail.activeLines);
-  }, [detail, draftCellText, flatLines]);
+    return flatLinesSig !== savedLinesSig;
+  }, [detail, draftCellText, flatLinesSig, savedLinesSig]);
+
+  // Autosave non-blur structural/bulk edits (fill 8h, drag-fill, tariff change, delete row, undo/redo)
+  useEffect(() => {
+    if (!detail || isPeriodLocked || approverEditMode || hasCellErrors) return;
+    if (Object.keys(draftCellText).length > 0) return;
+    if (flatLinesSig === savedLinesSig) return;
+    if (saveStatus === "ERROR") return;
+    const timer = window.setTimeout(() => {
+      void runAutosave();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [approverEditMode, detail, draftCellText, flatLinesSig, hasCellErrors, isPeriodLocked, runAutosave, saveStatus, savedLinesSig]);
+
+  // Warn before reloading or closing tab when unsaved edits exist or autosave is still in flight
+  useEffect(() => {
+    if ((!isDirty && saveStatus !== "SAVING") || isPeriodLocked) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty, isPeriodLocked, saveStatus]);
 
   const workingDaysLeft = detail?.periodCutoff
     ? countWorkingDaysBetween(new Date().toISOString().slice(0, 10), detail.periodCutoff.consultantCutoff, bootstrap.tenant.holidayCountry)
@@ -1401,7 +1607,7 @@ export function ConsultantView({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-500">
                 <th
-                  className={`sticky left-0 z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-left font-semibold ${
+                  className={`md:sticky md:left-0 md:z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-left font-semibold ${
                     gridMode === "MONTH"
                       ? "w-[205px] min-w-[205px] max-w-[205px] px-3"
                       : "w-[220px] min-w-[220px] max-w-[220px] px-3"
@@ -1410,19 +1616,19 @@ export function ConsultantView({
                   {objectColTitle}
                 </th>
                 <th
-                  className={`sticky z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-left font-semibold ${
+                  className={`md:sticky md:z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-left font-semibold ${
                     gridMode === "MONTH"
-                      ? "left-[205px] w-[106px] min-w-[106px] max-w-[106px] px-2"
-                      : "left-[220px] w-[112px] min-w-[112px] max-w-[112px] px-2"
+                      ? "md:left-[205px] w-[106px] min-w-[106px] max-w-[106px] px-2"
+                      : "md:left-[220px] w-[112px] min-w-[112px] max-w-[112px] px-2"
                   }`}
                 >
                   Tariff
                 </th>
                 <th
-                  className={`sticky z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-right font-semibold sticky-col-shadow ${
+                  className={`md:sticky md:z-20 border-r border-slate-200/80 bg-slate-50 py-2.5 text-right font-semibold md:sticky-col-shadow ${
                     gridMode === "MONTH"
-                      ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2"
-                      : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
+                      ? "md:left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2"
+                      : "md:left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
                   }`}
                 >
                   Month
@@ -1470,7 +1676,7 @@ export function ConsultantView({
                     }`}
                   >
                     <td
-                      className={`sticky left-0 z-10 overflow-hidden border-r border-slate-200/70 py-2 ${
+                      className={`md:sticky md:left-0 md:z-10 overflow-hidden border-r border-slate-200/70 py-2 ${
                         gridMode === "MONTH"
                           ? "w-[205px] min-w-[205px] max-w-[205px] px-2"
                           : "w-[220px] min-w-[220px] max-w-[220px] px-2.5"
@@ -1506,10 +1712,10 @@ export function ConsultantView({
                     </td>
 
                     <td
-                      className={`sticky z-10 border-r border-slate-200/70 py-2 ${
+                      className={`md:sticky md:z-10 border-r border-slate-200/70 py-2 ${
                         gridMode === "MONTH"
-                          ? "left-[205px] w-[106px] min-w-[106px] max-w-[106px] px-1.5"
-                          : "left-[220px] w-[112px] min-w-[112px] max-w-[112px] px-1.5"
+                          ? "md:left-[205px] w-[106px] min-w-[106px] max-w-[106px] px-1.5"
+                          : "md:left-[220px] w-[112px] min-w-[112px] max-w-[112px] px-1.5"
                       } ${isCorr ? "bg-sky-50" : "bg-white group-hover:bg-slate-50"}`}
                     >
                       <select
@@ -1534,10 +1740,10 @@ export function ConsultantView({
                     </td>
 
                     <td
-                      className={`tabular-nums sticky z-10 border-r border-slate-200/70 py-2 text-right font-semibold text-slate-600 sticky-col-shadow ${
+                      className={`tabular-nums md:sticky md:z-10 border-r border-slate-200/70 py-2 text-right font-semibold text-slate-600 md:sticky-col-shadow ${
                         gridMode === "MONTH"
-                          ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
-                          : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
+                          ? "md:left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
+                          : "md:left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
                       } ${isCorr ? "bg-sky-50" : "bg-white group-hover:bg-slate-50"}`}
                     >
                       {monthRowSum > 0 ? formatCompactHours(monthRowSum) : "0"}
@@ -1709,7 +1915,7 @@ export function ConsultantView({
               {/* Daily Total Footer Row */}
               <tr className="border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
                 <td
-                  className={`sticky left-0 z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-600 ${
+                  className={`md:sticky md:left-0 md:z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-600 ${
                     gridMode === "MONTH" ? "px-3" : "px-4"
                   }`}
                   colSpan={2}
@@ -1717,10 +1923,10 @@ export function ConsultantView({
                   Daily total
                 </td>
                 <td
-                  className={`tabular-nums sticky z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-right sticky-col-shadow ${
+                  className={`tabular-nums md:sticky md:z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-right md:sticky-col-shadow ${
                     gridMode === "MONTH"
-                      ? "left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
-                      : "left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
+                      ? "md:left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
+                      : "md:left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
                   }`}
                 >
                   {formatCompactHours(liveBase)}
@@ -1765,7 +1971,7 @@ export function ConsultantView({
 
       {/* STICKY FLOATING ACTION BAR */}
       {detail && (
-        <div className="no-print sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3 shadow-md">
+        <div className="no-print sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-md sm:px-5 sm:py-3">
           <div className="relative flex items-center gap-3">
             <button
               type="button"
@@ -1818,11 +2024,19 @@ export function ConsultantView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isDirty && !isPeriodLocked && (
-              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
-                Unsaved edits
+            {saveStatus === "SAVING" && !isPeriodLocked ? (
+              <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+                Saving...
               </span>
-            )}
+            ) : isDirty && !isPeriodLocked ? (
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                {saveStatus === "ERROR" ? "Autosave blocked" : "Unsaved edits"}
+              </span>
+            ) : saveStatus === "SAVED" && !isPeriodLocked && !approverEditMode ? (
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                Draft saved
+              </span>
+            ) : null}
             <button
               type="button"
               onClick={() => setInspectOpen(true)}
@@ -1872,7 +2086,7 @@ export function ConsultantView({
                 <button
                   type="button"
                   disabled={busy || isPeriodLocked || hasCellErrors}
-                  onClick={handleRelease}
+                  onClick={handleOpenReleaseConfirm}
                   className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs disabled:opacity-40"
                 >
                   <Send className="h-3.5 w-3.5" /> Release Month
@@ -1911,6 +2125,127 @@ export function ConsultantView({
         hasUnsavedChanges={isDirty}
         onClose={() => setInspectOpen(false)}
       />
+
+      {/* Confirm Release Month Modal */}
+      {releaseConfirmOpen && detail && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => setReleaseConfirmOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Release Month"
+        >
+          <div
+            className="modal-surface w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const blockingErrors = combinedIssues.filter((i) => i.severity === "ERROR");
+              const openAdvisories = combinedIssues.filter((i) => i.severity === "WARNING");
+              return (
+                <>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Release {formatPeriodLabel(periodYm)}?
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Releasing freezes your submitted snapshot and sends this timesheet to your Team Lead for approval.
+                  </p>
+
+                  <div className="mt-3.5 grid grid-cols-2 gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs sm:grid-cols-3">
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-500">Total Hours</div>
+                      <div className="tabular-nums mt-0.5 text-base font-bold text-slate-900">{liveBase.toFixed(2)} h</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-500">Weighted PO</div>
+                      <div className="text-brand tabular-nums mt-0.5 text-base font-bold">{liveWeighted.toFixed(2)} h</div>
+                    </div>
+                    {livePoRemaining !== null && (
+                      <div className="col-span-2 sm:col-span-1">
+                        <div className="text-[11px] font-medium text-slate-500">PO Remaining</div>
+                        <div
+                          className={`tabular-nums mt-0.5 text-base font-bold ${
+                            livePoRemaining < 0 ? "text-rose-600" : "text-emerald-700"
+                          }`}
+                        >
+                          {livePoRemaining.toFixed(2)} h
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {blockingErrors.length > 0 && (
+                    <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+                      <div className="flex items-center gap-1.5 font-semibold text-rose-800">
+                        <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600" />
+                        <span>
+                          {blockingErrors.length} blocking {blockingErrors.length === 1 ? "issue" : "issues"} must be fixed before releasing
+                        </span>
+                      </div>
+                      <ul className="mt-1.5 max-h-40 list-disc space-y-1 overflow-y-auto pl-4 text-[11px]">
+                        {blockingErrors.map((iss, idx) => (
+                          <li key={idx}>
+                            <span className="font-mono font-semibold">{iss.rule}:</span> {iss.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {openAdvisories.length > 0 ? (
+                    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                      <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                        <span>
+                          {openAdvisories.length} open {openAdvisories.length === 1 ? "advisory" : "advisories"}
+                        </span>
+                      </div>
+                      <ul className="mt-1.5 max-h-40 list-disc space-y-1 overflow-y-auto pl-4 text-[11px] text-amber-900">
+                        {openAdvisories.map((iss, idx) => (
+                          <li key={idx}>
+                            <span className="font-mono font-semibold">{iss.rule}:</span> {iss.message}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="mt-2 text-[11px] text-amber-800">
+                        You can go back to adjust tariffs now, or release anyway (advisories will also be flagged for your Team Lead).
+                      </p>
+                    </div>
+                  ) : blockingErrors.length === 0 ? (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-medium text-emerald-800">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>All validation rules pass. No open advisories.</span>
+                    </div>
+                  ) : null}
+
+                  <div className="mt-4 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReleaseConfirmOpen(false)}
+                      className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {openAdvisories.length > 0 || blockingErrors.length > 0 ? "Go Back & Fix" : "Cancel"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || blockingErrors.length > 0 || hasCellErrors}
+                      onClick={() => void handleConfirmRelease()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-40 ${
+                        openAdvisories.length > 0
+                          ? "bg-amber-600 hover:bg-amber-700"
+                          : "btn-brand"
+                      }`}
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {openAdvisories.length > 0 ? "Release Anyway" : "Confirm Release"}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* Add Prior-Month Correction Line Modal (Feature 5) */}
       {priorCorrOpen && (

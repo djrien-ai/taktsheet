@@ -235,6 +235,8 @@ export interface ApprovalWorklistRow {
   lastComment: string | null;
   editedByApprover: boolean;
   correctionPeriods: string[];
+  advisoryCount: number;
+  advisories: ValidationIssue[];
 }
 
 export interface PoBudgetRow {

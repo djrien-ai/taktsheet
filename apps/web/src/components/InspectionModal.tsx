@@ -14,9 +14,10 @@ import {
   type ServiceCode,
   type Tenant,
   type TimesheetDetail,
-  type User
+  type User,
+  type ValidationIssue
 } from "@taktsheet/core";
-import { FileCheck2, GitCompareArrows, Printer, ShieldCheck, X } from "lucide-react";
+import { AlertTriangle, FileCheck2, GitCompareArrows, Printer, ShieldCheck, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -39,6 +40,8 @@ interface Props {
   lowPoWarnHours?: number;
   hasWhiteLabel?: boolean;
   hasUnsavedChanges?: boolean;
+  advisories?: ValidationIssue[];
+  escapeDisabled?: boolean;
   onClose: () => void;
   onEditAsLead?: () => void;
   onApprove?: () => void;
@@ -72,6 +75,8 @@ export function InspectionModal({
   lowPoWarnHours = 24,
   hasWhiteLabel = false,
   hasUnsavedChanges = false,
+  advisories = [],
+  escapeDisabled = false,
   onClose,
   onEditAsLead,
   onApprove,
@@ -86,7 +91,7 @@ export function InspectionModal({
   }, [initialTab, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || escapeDisabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -95,7 +100,7 @@ export function InspectionModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [escapeDisabled, open, onClose]);
 
   // Execute window.print() only after React has committed the selected printMode DOM
   useEffect(() => {
@@ -599,33 +604,33 @@ export function InspectionModal({
           onClick={(e) => e.stopPropagation()}
         >
           {/* Crisp Drawer Header */}
-          <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-6 sm:py-4">
+            <div className="flex min-w-0 items-center gap-3">
               {tenant.branding.logoDataUrl ? (
                 <img
                   src={tenant.branding.logoDataUrl}
                   alt={tenant.name}
-                  className="h-9 w-9 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                  className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
                 />
               ) : (
-                <div className="btn-brand flex h-9 w-9 items-center justify-center rounded-lg text-xs font-semibold">
+                <div className="btn-brand flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold">
                   TS
                 </div>
               )}
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-semibold text-slate-900">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate text-base font-semibold text-slate-900">
                     {user?.fullName} <span className="font-normal text-slate-400">· {formatPeriodLabel(detail.header.periodYm)}</span>
                   </h3>
                   <StatusBadge status={detail.header.status} editedByApprover={detail.header.editedByApprover} />
                 </div>
-                <p className="text-xs text-slate-500">
+                <p className="truncate text-xs text-slate-500">
                   {tenant.name} · {orgUnit?.name ?? "-"} · {user?.externalEmpId} · Version v{detail.header.version}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium">
                 <button
                   type="button"
@@ -659,10 +664,27 @@ export function InspectionModal({
           </div>
 
           {/* Scrollable Drawer Content */}
-          <div className="flex-1 space-y-5 overflow-y-auto p-6">
+          <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
             {hasUnsavedChanges && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
                 Showing the last saved snapshot. Close this drawer and click <strong>Save Draft</strong> first if you want your latest unsaved edits included in the A4 PDF report.
+              </div>
+            )}
+            {advisories.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                <div className="flex items-center gap-1.5 font-semibold text-amber-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    {advisories.length} open {advisories.length === 1 ? "advisory" : "advisories"}
+                  </span>
+                </div>
+                <ul className="mt-1.5 space-y-1 pl-5 list-disc text-amber-900">
+                  {advisories.map((iss, idx) => (
+                    <li key={idx}>
+                      <span className="font-mono font-semibold">{iss.rule}:</span> {iss.message}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -768,7 +790,7 @@ export function InspectionModal({
                   <table className="w-full border-collapse text-[10.5px]">
                     <thead>
                       <tr className="bg-slate-50 text-slate-600">
-                        <th className="sticky left-0 z-10 min-w-[165px] border-r border-b border-slate-200 bg-slate-50 px-2.5 py-2 text-left font-semibold">
+                        <th className="md:sticky md:left-0 md:z-10 min-w-[165px] border-r border-b border-slate-200 bg-slate-50 px-2.5 py-2 text-left font-semibold">
                           Booking Object
                         </th>
                         <th className="border-r border-b border-slate-200 px-1.5 py-2 text-center font-semibold">Code</th>
@@ -800,7 +822,7 @@ export function InspectionModal({
                         >
                           <td
                             title={r.label}
-                            className={`sticky left-0 z-10 max-w-[200px] border-r border-slate-200 px-2.5 py-2 font-medium text-slate-900 ${
+                            className={`md:sticky md:left-0 md:z-10 max-w-[200px] border-r border-slate-200 px-2.5 py-2 font-medium text-slate-900 ${
                               r.correctionPeriod ? "bg-sky-50" : "bg-white"
                             }`}
                           >
@@ -838,7 +860,7 @@ export function InspectionModal({
                         </tr>
                       ))}
                       <tr className="bg-slate-50 font-bold text-slate-900">
-                        <td className="sticky left-0 z-10 border-r border-t border-slate-200 bg-slate-50 px-2.5 py-2" colSpan={2}>
+                        <td className="md:sticky md:left-0 md:z-10 border-r border-t border-slate-200 bg-slate-50 px-2.5 py-2" colSpan={2}>
                           Daily Total
                         </td>
                         {days.map((d) => (
@@ -914,7 +936,7 @@ export function InspectionModal({
           </div>
 
           {/* Drawer Footer with Dual Print Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"

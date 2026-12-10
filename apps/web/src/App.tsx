@@ -21,6 +21,7 @@ import {
   Github,
   Info,
   LogOut,
+  Menu,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -76,6 +77,7 @@ export function App() {
 
   const [route, setRoute] = useState<NavRoute>("TIMESHEET");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
 
   const [demoRole, setDemoRole] = useState<Role>("ADMIN");
@@ -139,17 +141,21 @@ export function App() {
     }
   }, [bootstrap?.tenant.branding.primaryColor]);
 
-  // Global Ctrl+K / Cmd+K Command Palette listener
+  // Global Ctrl+K / Cmd+K Command Palette listener + Escape for mobile nav drawer
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setMobileNavOpen(false);
         setCmdOpen((v) => !v);
+      } else if (e.key === "Escape" && mobileNavOpen) {
+        e.preventDefault();
+        setMobileNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [mobileNavOpen]);
 
   const refreshBootstrap = useCallback(async () => {
     if (!adapter) return;
@@ -240,6 +246,7 @@ export function App() {
   }
 
   const isDarkSidebar = bootstrap.tenant.branding.sidebarStyle === "DARK";
+  const isCompactSidebar = sidebarCollapsed && !mobileNavOpen;
   const hasWhiteLabel = bootstrap.licenseStatus.unlockedFeatures.includes("WHITE_LABEL");
   const actorId = authSession.user?.id ?? (demoRole === "ADMIN" ? "u-admin-1" : demoRole === "APPROVER" ? "u-lead-1" : consultantUserId);
 
@@ -284,11 +291,73 @@ export function App() {
   ];
 
   return (
-    <div className="flex min-h-screen bg-surface-page">
-      {/* MODERN COLLAPSIBLE LEFT SIDEBAR */}
+    <div className="flex min-h-screen flex-col bg-surface-page md:flex-row">
+      {/* MOBILE TOP BAR (< 768px) */}
+      <header
+        className={`no-print sticky top-0 z-30 flex items-center justify-between gap-2 border-b px-3 py-2.5 md:hidden ${
+          isDarkSidebar
+            ? "border-slate-800/80 bg-sidebar-dark text-white"
+            : "border-slate-200 bg-white text-slate-900"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open navigation menu"
+            aria-expanded={mobileNavOpen}
+            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition ${
+              isDarkSidebar ? "text-slate-200 hover:bg-slate-800" : "text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          {bootstrap.tenant.branding.logoDataUrl ? (
+            <img
+              src={bootstrap.tenant.branding.logoDataUrl}
+              alt={bootstrap.tenant.name}
+              className="h-7 w-7 shrink-0 rounded-lg bg-white object-contain p-0.5 shadow-2xs"
+            />
+          ) : (
+            <div className="btn-brand flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] font-semibold tracking-tight shadow-2xs">
+              TS
+            </div>
+          )}
+          <span className="truncate text-sm font-bold tracking-tight">{bootstrap.tenant.name}</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCmdOpen(true)}
+          aria-label="Open quick jump command palette"
+          className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition ${
+            isDarkSidebar
+              ? "border-slate-800 bg-slate-900/70 text-slate-300 hover:bg-slate-800"
+              : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <Command className="h-4 w-4" />
+        </button>
+      </header>
+
+      {/* MOBILE DRAWER BACKDROP (< 768px) */}
+      {mobileNavOpen && (
+        <div
+          className="no-print fixed inset-0 z-40 bg-slate-950/50 md:hidden"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* MODERN COLLAPSIBLE LEFT SIDEBAR (OFF-CANVAS DRAWER BELOW 768px) */}
       <aside
-        className={`no-print sticky top-0 flex h-screen shrink-0 flex-col justify-between transition-colors duration-150 ${
-          sidebarCollapsed ? "w-[70px]" : "w-[248px]"
+        aria-label="Primary navigation"
+        className={`no-print fixed inset-y-0 left-0 z-50 flex h-screen w-[264px] max-w-[85vw] shrink-0 flex-col justify-between transition-transform duration-200 ease-out md:sticky md:top-0 md:z-auto md:max-w-none md:translate-x-0 md:transition-colors md:duration-150 ${
+          mobileNavOpen
+            ? "translate-x-0 visible pointer-events-auto"
+            : "-translate-x-full invisible pointer-events-none md:visible md:pointer-events-auto"
+        } ${
+          sidebarCollapsed ? "md:w-[70px]" : "md:w-[248px]"
         } ${
           isDarkSidebar
             ? "bg-sidebar-dark text-slate-200 border-r border-slate-800/80"
@@ -299,7 +368,7 @@ export function App() {
         <div className="flex flex-col overflow-hidden">
           <div
             className={`flex ${
-              sidebarCollapsed ? "flex-col items-center gap-2 px-2 py-3" : "items-center justify-between px-3.5 py-4"
+              isCompactSidebar ? "flex-col items-center gap-2 px-2 py-3" : "items-center justify-between px-3.5 py-4"
             } ${isDarkSidebar ? "border-b border-slate-800/80" : "border-b border-slate-100"}`}
           >
             <div className="flex min-w-0 items-center gap-2.5">
@@ -314,7 +383,7 @@ export function App() {
                   TS
                 </div>
               )}
-              {!sidebarCollapsed && (
+              {!isCompactSidebar && (
                 <div className="min-w-0">
                   <div className={`truncate text-sm font-bold tracking-tight ${isDarkSidebar ? "text-white" : "text-slate-900"}`}>
                     {bootstrap.tenant.name}
@@ -331,19 +400,30 @@ export function App() {
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
               aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              className={`rounded-lg p-1.5 opacity-70 hover:opacity-100 ${isDarkSidebar ? "hover:bg-slate-800" : "hover:bg-slate-100"}`}
+              className={`hidden rounded-lg p-1.5 opacity-70 hover:opacity-100 md:inline-flex ${isDarkSidebar ? "hover:bg-slate-800" : "hover:bg-slate-100"}`}
               title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
               {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
             </button>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close navigation menu"
+              className={`inline-flex rounded-lg p-1.5 opacity-70 hover:opacity-100 md:hidden ${isDarkSidebar ? "hover:bg-slate-800" : "hover:bg-slate-100"}`}
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
           {/* Cmd+K Search Trigger */}
-          {sidebarCollapsed ? (
+          {isCompactSidebar ? (
             <div className="flex justify-center px-2 pt-3">
               <button
                 type="button"
-                onClick={() => setCmdOpen(true)}
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  setCmdOpen(true);
+                }}
                 aria-label="Open quick jump command palette (Ctrl+K)"
                 title="Quick jump (Ctrl+K)"
                 className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
@@ -359,7 +439,10 @@ export function App() {
             <div className="px-3 pt-3">
               <button
                 type="button"
-                onClick={() => setCmdOpen(true)}
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  setCmdOpen(true);
+                }}
                 className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs transition ${
                   isDarkSidebar
                     ? "border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200"
@@ -380,7 +463,7 @@ export function App() {
           <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
             {navGroups.map((group) => (
               <div key={group.title}>
-                {!sidebarCollapsed && (
+                {!isCompactSidebar && (
                   <div className="mb-1.5 px-2.5 text-[11px] font-medium opacity-55">
                     {group.title}
                   </div>
@@ -396,8 +479,9 @@ export function App() {
                         onClick={() => {
                           setApproverEditTarget(null);
                           setRoute(item.id);
+                          setMobileNavOpen(false);
                         }}
-                        title={sidebarCollapsed ? item.label : undefined}
+                        title={isCompactSidebar ? item.label : undefined}
                         className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-medium transition ${
                           active
                             ? `btn-brand shadow-2xs font-semibold ${isDarkSidebar ? "ring-1 ring-white/20" : ""}`
@@ -408,9 +492,9 @@ export function App() {
                       >
                         <span className="flex items-center gap-2.5 truncate">
                           <Icon className="h-4 w-4 shrink-0" />
-                          {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                          {!isCompactSidebar && <span className="truncate">{item.label}</span>}
                         </span>
-                        {!sidebarCollapsed && item.badge !== undefined && item.badge > 0 && (
+                        {!isCompactSidebar && item.badge !== undefined && item.badge > 0 && (
                           <span
                             className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
                               active
@@ -434,7 +518,7 @@ export function App() {
 
         {/* Bottom Role Switcher / User Session + AGPLv3 Attribution */}
         <div className={`space-y-2.5 p-3 ${isDarkSidebar ? "border-t border-slate-800/80" : "border-t border-slate-100"}`}>
-          {!sidebarCollapsed && authSession.mode === "demo" && (
+          {!isCompactSidebar && authSession.mode === "demo" && (
             <div>
               <div className="mb-1.5 text-[11px] font-medium opacity-60">Demo role view</div>
               <div className={`grid grid-cols-3 gap-1 rounded-lg p-0.5 text-[10px] font-semibold ${isDarkSidebar ? "bg-slate-900" : "bg-slate-100"}`}>
@@ -447,6 +531,7 @@ export function App() {
                       setApproverEditTarget(null);
                       if (r === "CONSULTANT" && route !== "TIMESHEET" && route !== "MY_MONTHS") setRoute("TIMESHEET");
                       if (r === "APPROVER" && !["TIMESHEET", "MY_MONTHS", "APPROVALS"].includes(route)) setRoute("APPROVALS");
+                      setMobileNavOpen(false);
                     }}
                     className={`rounded-md py-1 transition ${
                       demoRole === r
@@ -463,7 +548,7 @@ export function App() {
             </div>
           )}
 
-          {authSession.mode === "production" && authSession.user && !sidebarCollapsed && (
+          {authSession.mode === "production" && authSession.user && !isCompactSidebar && (
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
                 <div className="truncate font-semibold">{authSession.user.fullName}</div>
@@ -475,7 +560,7 @@ export function App() {
             </div>
           )}
 
-          {sidebarCollapsed ? (
+          {isCompactSidebar ? (
             runtimeMode === "DEMO_BROWSER" && adapter.resetDemo ? (
               <div className="flex justify-center">
                 <button
@@ -499,7 +584,15 @@ export function App() {
                 <span>Commercial v{APP_VERSION}</span>
               )}
               {runtimeMode === "DEMO_BROWSER" && adapter.resetDemo && (
-                <button type="button" onClick={handleResetDemo} className="inline-flex items-center gap-1 hover:opacity-100" title="Reset demo">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    void handleResetDemo();
+                  }}
+                  className="inline-flex items-center gap-1 hover:opacity-100"
+                  title="Reset demo"
+                >
                   <RotateCcw className="h-3 w-3" /> Reset
                 </button>
               )}
@@ -509,7 +602,7 @@ export function App() {
       </aside>
 
       {/* CLEAN MAIN CONTENT CANVAS */}
-      <main className="min-w-0 flex-1 px-6 py-6 lg:px-8">
+      <main className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-5 md:px-6 md:py-6 lg:px-8">
         <div className="mx-auto max-w-[1320px]">
           {runtimeMode === "DEMO_BROWSER" && !demoBannerDismissed && (
             <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-soft bg-brand-soft px-3.5 py-2 text-xs text-slate-700">
@@ -654,7 +747,7 @@ export function App() {
       {/* Toast Notification */}
       {toast && (
         <div
-          className="no-print fixed top-5 right-5 z-[60] max-w-md"
+          className="no-print fixed top-16 right-3 z-[60] max-w-[calc(100vw-1.5rem)] sm:top-5 sm:right-5 sm:max-w-md"
           role={toast.tone === "error" ? "alert" : "status"}
           aria-live={toast.tone === "error" ? "assertive" : "polite"}
         >

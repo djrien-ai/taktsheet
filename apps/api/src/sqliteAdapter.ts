@@ -1148,7 +1148,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
   async listApprovals(filter: ApprovalWorklistFilter): Promise<ApprovalWorklistRow[]> {
     const users = this.getUsers(filter.tenantId);
     const orgMap = new Map(this.getOrgUnits(filter.tenantId).map((o) => [o.id, o]));
+    const costObjects = this.getCostObjects(filter.tenantId);
     const serviceCodes = this.getServiceCodes(filter.tenantId);
+    const params = this.getSystemParamsSync(filter.tenantId);
+    const country = this.getTenant(filter.tenantId).holidayCountry;
     const rows: ApprovalWorklistRow[] = [];
 
     for (const user of users) {
@@ -1196,6 +1199,21 @@ export class SqliteStorageAdapter implements StorageAdapter {
         )
       ].sort();
 
+      const advisories = validateTimesheet({
+        periodYm: header.periodYm,
+        todayIso: todayIso(),
+        role: "APPROVER",
+        action: "APPROVE",
+        lines: detail.activeLines,
+        costObjects,
+        serviceCodes,
+        periodCutoff: detail.periodCutoff,
+        poBudget: detail.poBudget,
+        params,
+        country,
+        bypassCutoff: true
+      }).filter((i) => i.severity === "WARNING");
+
       const row: ApprovalWorklistRow = {
         headerId: header.id,
         userId: user.id,
@@ -1214,7 +1232,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
         submittedAt: header.submittedAt,
         lastComment: header.lastComment,
         editedByApprover: header.editedByApprover,
-        correctionPeriods
+        correctionPeriods,
+        advisoryCount: advisories.length,
+        advisories
       };
 
       if (filter.search?.trim()) {
@@ -1325,6 +1345,15 @@ export class SqliteStorageAdapter implements StorageAdapter {
     poItem: string,
     actorId: string
   ): Promise<PoBudget> {
+    if (!userId || !userId.trim()) {
+      throw new Error("Consultant selection is required.");
+    }
+    if (!/^\d{6}$/.test(periodYm) || Number(periodYm.slice(4, 6)) < 1 || Number(periodYm.slice(4, 6)) > 12) {
+      throw new Error(`Invalid period "${periodYm}". Expected YYYYMM.`);
+    }
+    if (typeof allocatedHours !== "number" || !Number.isFinite(allocatedHours) || allocatedHours < 0) {
+      throw new Error("Allocated hours must be a number greater than or equal to 0.");
+    }
     const record: PoBudget = {
       id: `po-${userId}-${periodYm}`,
       tenantId,
@@ -1364,7 +1393,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
       const ts = nowIso();
       for (const r of rows) {
         const user = userByEmpId.get(r.externalEmpId.toUpperCase());
-        if (!user || r.allocatedHours < 0) {
+        if (!user || typeof r.allocatedHours !== "number" || !Number.isFinite(r.allocatedHours) || r.allocatedHours < 0) {
           skipped++;
           continue;
         }

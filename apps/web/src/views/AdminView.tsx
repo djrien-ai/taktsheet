@@ -39,7 +39,7 @@ import {
   Upload,
   X
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { InspectionModal } from "../components/InspectionModal";
 import {
   formatCorrectionBadge,
@@ -106,10 +106,14 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
   const [poRows, setPoRows] = useState<PoBudgetRow[]>([]);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
-  const [singleUserId, setSingleUserId] = useState(bootstrap.users[0]?.id ?? "");
+  const [singleUserId, setSingleUserId] = useState(
+    () => bootstrap.users.find((u) => u.active)?.id ?? bootstrap.users[0]?.id ?? ""
+  );
   const [singlePoNum, setSinglePoNum] = useState("PO-2026-101");
   const [singlePoItem, setSinglePoItem] = useState("L1");
   const [singleHours, setSingleHours] = useState("176");
+  const [singlePoError, setSinglePoError] = useState<string | null>(null);
+  const poHoursInputRef = useRef<HTMLInputElement>(null);
 
   // Feature 7: Live Consultant Timesheets Table in UNLOCK section
   const [unlockPeriod, setUnlockPeriod] = useState(() => {
@@ -267,8 +271,33 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
   };
 
   const handleSaveSinglePo = async () => {
-    const hours = Number(singleHours.replace(",", "."));
-    if (Number.isNaN(hours) || hours < 0) return;
+    setSinglePoError(null);
+    if (!singleUserId) {
+      setSinglePoError("Please select a consultant.");
+      return;
+    }
+    if (!singlePoNum.trim()) {
+      setSinglePoError("PO Reference is required.");
+      return;
+    }
+    const rawHours = singleHours.trim();
+    if (poHoursInputRef.current?.validity.badInput) {
+      setSinglePoError("Allocated hours must be a valid number.");
+      return;
+    }
+    if (!rawHours) {
+      setSinglePoError("Allocated hours is required.");
+      return;
+    }
+    const hours = Number(rawHours.replace(",", "."));
+    if (!Number.isFinite(hours)) {
+      setSinglePoError("Allocated hours must be a valid number.");
+      return;
+    }
+    if (hours < 0) {
+      setSinglePoError("Allocated hours cannot be negative. Enter 0 or greater.");
+      return;
+    }
     setBusy(true);
     try {
       await adapter.upsertPoBudget(
@@ -281,9 +310,12 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
         actorId
       );
       await loadData();
+      setSinglePoError(null);
       onToast("PO budget saved.", "success");
     } catch (e) {
-      onToast(e instanceof Error ? e.message : "Save failed", "error");
+      const msg = e instanceof Error ? e.message : "Failed to save PO allocation.";
+      setSinglePoError(msg);
+      onToast(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -430,22 +462,31 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 Maintain monthly weighted PO allocations per consultant or paste hundreds of rows directly from Excel.
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={poPeriod}
-                onChange={(e) => setPoPeriod(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold shadow-2xs"
-              >
-                {availablePeriods.length > 0 ? (
-                  availablePeriods.map((c) => (
-                    <option key={c.periodYm} value={c.periodYm}>
-                      {formatPeriodLabel(c.periodYm)} ({c.periodYm})
-                    </option>
-                  ))
-                ) : (
-                  <option value={poPeriod}>{formatPeriodLabel(poPeriod)}</option>
-                )}
-              </select>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="po-period-select" className="text-xs font-medium text-slate-600">
+                  Period
+                </label>
+                <select
+                  id="po-period-select"
+                  value={poPeriod}
+                  onChange={(e) => {
+                    setPoPeriod(e.target.value);
+                    setSinglePoError(null);
+                  }}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold shadow-2xs"
+                >
+                  {availablePeriods.length > 0 ? (
+                    availablePeriods.map((c) => (
+                      <option key={c.periodYm} value={c.periodYm}>
+                        {formatPeriodLabel(c.periodYm)} ({c.periodYm})
+                      </option>
+                    ))
+                  ) : (
+                    <option value={poPeriod}>{formatPeriodLabel(poPeriod)}</option>
+                  )}
+                </select>
+              </div>
               <button
                 type="button"
                 onClick={() => setBulkOpen(true)}
@@ -457,14 +498,27 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
           </div>
 
           <div className="grid gap-5 lg:grid-cols-12">
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4">
+            <form
+              noValidate
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveSinglePo();
+              }}
+              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4"
+            >
               <h2 className="text-sm font-semibold text-slate-900">Assign / Update Single PO</h2>
               <div className="space-y-2.5 text-xs">
                 <div>
-                  <label className="font-medium text-slate-600">Consultant</label>
+                  <label htmlFor="po-single-consultant" className="block font-medium text-slate-700">
+                    Consultant
+                  </label>
                   <select
+                    id="po-single-consultant"
                     value={singleUserId}
-                    onChange={(e) => setSingleUserId(e.target.value)}
+                    onChange={(e) => {
+                      setSingleUserId(e.target.value);
+                      setSinglePoError(null);
+                    }}
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
                   >
                     {bootstrap.users.filter((u) => u.active).map((u) => (
@@ -476,41 +530,80 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="col-span-2">
-                    <label className="font-medium text-slate-600">PO Reference</label>
+                    <label htmlFor="po-single-ref" className="block font-medium text-slate-700">
+                      PO Reference
+                    </label>
                     <input
+                      id="po-single-ref"
+                      type="text"
                       value={singlePoNum}
-                      onChange={(e) => setSinglePoNum(e.target.value)}
+                      onChange={(e) => {
+                        setSinglePoNum(e.target.value);
+                        setSinglePoError(null);
+                      }}
                       className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
                     />
                   </div>
                   <div>
-                    <label className="font-medium text-slate-600">PO Line</label>
+                    <label htmlFor="po-single-line" className="block font-medium text-slate-700">
+                      PO Line
+                    </label>
                     <input
+                      id="po-single-line"
+                      type="text"
                       value={singlePoItem}
-                      onChange={(e) => setSinglePoItem(e.target.value)}
+                      onChange={(e) => {
+                        setSinglePoItem(e.target.value);
+                        setSinglePoError(null);
+                      }}
                       placeholder="L1"
                       className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 font-mono"
                     />
                   </div>
                 </div>
                 <div>
-                  <label className="font-medium text-slate-600">Allocated Hours</label>
+                  <label htmlFor="po-single-hours" className="block font-medium text-slate-700">
+                    Allocated Hours
+                  </label>
                   <input
+                    ref={poHoursInputRef}
+                    id="po-single-hours"
+                    type="number"
+                    min={0}
+                    step="any"
                     value={singleHours}
-                    onChange={(e) => setSingleHours(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-right font-mono"
+                    aria-invalid={Boolean(singlePoError)}
+                    aria-describedby={singlePoError ? "po-single-error" : undefined}
+                    onChange={(e) => {
+                      setSingleHours(e.target.value);
+                      setSinglePoError(null);
+                    }}
+                    className={`mt-1 w-full rounded-lg border px-3 py-2 text-right font-mono ${
+                      singlePoError
+                        ? "border-rose-400 bg-rose-50/40 text-rose-900 focus:border-rose-500 focus:outline-none"
+                        : "border-slate-200"
+                    }`}
                   />
                 </div>
+                {singlePoError && (
+                  <div
+                    id="po-single-error"
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                    <span>{singlePoError}</span>
+                  </div>
+                )}
                 <button
-                  type="button"
+                  type="submit"
                   disabled={busy}
-                  onClick={handleSaveSinglePo}
                   className="btn-brand mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold"
                 >
                   <Save className="h-3.5 w-3.5" /> Save PO Allocation
                 </button>
               </div>
-            </div>
+            </form>
 
             <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
               <table className="w-full text-left text-xs">
@@ -567,6 +660,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                             setSinglePoNum(r.poNumber);
                             setSinglePoItem(r.poItem);
                             setSingleHours(String(r.allocatedHours));
+                            setSinglePoError(null);
                           }}
                           className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                         >
@@ -1149,10 +1243,10 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-slate-500">
-                  Columns: <code className="rounded bg-slate-100 px-1.5 py-0.5">EmployeeID [TAB] Hours [TAB] PONumber</code>
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="po-bulk-textarea" className="text-xs text-slate-600">
+                  Pasted PO Rows - Columns: <code className="rounded bg-slate-100 px-1.5 py-0.5">EmployeeID [TAB] Hours [TAB] PONumber</code>
+                </label>
                 <button
                   type="button"
                   onClick={() => setBulkText(EXCEL_SAMPLE)}
@@ -1163,6 +1257,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
               </div>
 
               <textarea
+                id="po-bulk-textarea"
                 rows={6}
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
@@ -1177,6 +1272,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                     <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">Matched: {bulkPreview.matchedCount}</span>
                     {bulkPreview.duplicateCount > 0 && <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">Duplicates: {bulkPreview.duplicateCount}</span>}
                     {bulkPreview.unknownCount > 0 && <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">Unknown: {bulkPreview.unknownCount}</span>}
+                    {bulkPreview.invalidCount > 0 && <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">Invalid: {bulkPreview.invalidCount}</span>}
                   </div>
                   <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200">
                     <table className="w-full text-left text-xs">

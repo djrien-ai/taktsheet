@@ -775,4 +775,63 @@ describe("@taktsheet/core deterministic engine", () => {
     const overSeatStatus = await verifyLicenseKey(validKey, 75, "2026-12-08", pubB64);
     assert.equal(overSeatStatus.state, "SEAT_LIMIT_EXCEEDED");
   });
+
+  it("surfaces open tariff advisories on ApprovalWorklistRow and rejects invalid PO budget allocations", async () => {
+    const adapter = new DemoStorageAdapter({ persistToBrowser: false });
+
+    // Release Dec 2026 for u-cons-1 with STD booked on Saturday 2026-12-05 (R5 WARNING)
+    const ts = await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-1", "202612");
+    await adapter.releaseMonth({
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-1",
+      periodYm: "202612",
+      expectedVersion: ts.header.version,
+      actorId: "u-cons-1",
+      actorRole: "CONSULTANT",
+      lines: [
+        { workDate: "2026-12-04", costObjectId: "co-1", serviceCode: "STD", hours: 8 },
+        { workDate: "2026-12-05", costObjectId: "co-1", serviceCode: "STD", hours: 4 }
+      ]
+    });
+
+    const rows = await adapter.listApprovals({ tenantId: DEFAULT_TENANT_ID, periodYm: "202612" });
+    const elenaRow = rows.find((r) => r.userId === "u-cons-1");
+    assert.ok(elenaRow);
+    assert.equal(elenaRow.advisoryCount, 1);
+    assert.equal(elenaRow.advisories.length, 1);
+    assert.equal(elenaRow.advisories[0].rule, "R5");
+    assert.equal(elenaRow.advisories[0].severity, "WARNING");
+
+    // Approver corrects Saturday tariff from STD to SAT -> advisory clears
+    await adapter.saveApproverEdits({
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-1",
+      periodYm: "202612",
+      expectedVersion: elenaRow.version,
+      actorId: "u-lead-1",
+      actorRole: "APPROVER",
+      lines: [
+        { workDate: "2026-12-04", costObjectId: "co-1", serviceCode: "STD", hours: 8 },
+        { workDate: "2026-12-05", costObjectId: "co-1", serviceCode: "SAT", hours: 4 }
+      ]
+    });
+
+    const rowsAfterFix = await adapter.listApprovals({ tenantId: DEFAULT_TENANT_ID, periodYm: "202612" });
+    const elenaFixed = rowsAfterFix.find((r) => r.userId === "u-cons-1");
+    assert.ok(elenaFixed);
+    assert.equal(elenaFixed.advisoryCount, 0);
+    assert.equal(elenaFixed.advisories.length, 0);
+
+    // PO budget validation: reject negative / NaN / Infinity, accept 0
+    await assert.rejects(
+      () => adapter.upsertPoBudget(DEFAULT_TENANT_ID, "u-cons-1", "202612", -10, "PO-2026-101", "L1", "u-admin-1"),
+      /greater than or equal to 0/i
+    );
+    await assert.rejects(
+      () => adapter.upsertPoBudget(DEFAULT_TENANT_ID, "u-cons-1", "202612", Number.NaN, "PO-2026-101", "L1", "u-admin-1"),
+      /greater than or equal to 0/i
+    );
+    const zeroBudget = await adapter.upsertPoBudget(DEFAULT_TENANT_ID, "u-cons-1", "202612", 0, "PO-2026-101", "L1", "u-admin-1");
+    assert.equal(zeroBudget.allocatedHours, 0);
+  });
 });

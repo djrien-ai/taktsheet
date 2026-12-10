@@ -59,6 +59,7 @@ export function ApprovalsView({
 
   const [inspectDetail, setInspectDetail] = useState<TimesheetDetail | null>(null);
   const [inspectInitialTab, setInspectInitialTab] = useState<"MATRIX" | "DIFF">("MATRIX");
+  const [approveConfirmTargets, setApproveConfirmTargets] = useState<ApprovalWorklistRow[] | null>(null);
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectTargets, setRejectTargets] = useState<ApprovalWorklistRow[]>([]);
   const [rejectComment, setRejectComment] = useState("");
@@ -99,16 +100,17 @@ export function ApprovalsView({
   }, [loadWorklist]);
 
   useEffect(() => {
-    if (!rejectModalOpen) return;
+    if (!rejectModalOpen && !approveConfirmTargets) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        setRejectModalOpen(false);
+        if (approveConfirmTargets) setApproveConfirmTargets(null);
+        else if (rejectModalOpen) setRejectModalOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rejectModalOpen]);
+  }, [approveConfirmTargets, rejectModalOpen]);
 
   const kpis = useMemo(() => {
     const openCount = rows.filter((r) => r.status !== "APPROVED").length;
@@ -121,8 +123,16 @@ export function ApprovalsView({
   }, [bootstrap.periodCutoffs, bootstrap.systemParameters.lowPoWarnHours, periodYm, rows]);
 
   const selectedRows = useMemo(() => rows.filter((r) => selectedIds.has(r.headerId)), [rows, selectedIds]);
+  const selectedActionableRows = useMemo(
+    () => selectedRows.filter((r) => r.status === "RELEASED" || r.status === "CORRECTION_REQ"),
+    [selectedRows]
+  );
+  const selectedAdvisoryCount = useMemo(
+    () => selectedActionableRows.reduce((sum, r) => sum + (r.advisoryCount ?? 0), 0),
+    [selectedActionableRows]
+  );
   const hasApprovedSelected = selectedRows.some((r) => r.status === "APPROVED");
-  const hasActionableSelected = selectedRows.some((r) => r.status === "RELEASED" || r.status === "CORRECTION_REQ");
+  const hasActionableSelected = selectedActionableRows.length > 0;
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -148,8 +158,7 @@ export function ApprovalsView({
     }
   };
 
-  const handleBatchApprove = async (targets: ApprovalWorklistRow[]) => {
-    const actionable = targets.filter((r) => r.status === "RELEASED" || r.status === "CORRECTION_REQ");
+  const executeApprove = async (actionable: ApprovalWorklistRow[]) => {
     if (actionable.length === 0) return;
     setBusy(true);
     try {
@@ -164,6 +173,7 @@ export function ApprovalsView({
         });
       }
       onToast(`Approved ${actionable.length} timesheet(s).`, "success");
+      setApproveConfirmTargets(null);
       setInspectDetail(null);
       await loadWorklist();
     } catch (e) {
@@ -171,6 +181,17 @@ export function ApprovalsView({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleBatchApprove = async (targets: ApprovalWorklistRow[]) => {
+    const actionable = targets.filter((r) => r.status === "RELEASED" || r.status === "CORRECTION_REQ");
+    if (actionable.length === 0) return;
+    const hasAdvisories = actionable.some((r) => (r.advisoryCount ?? 0) > 0);
+    if (hasAdvisories) {
+      setApproveConfirmTargets(actionable);
+      return;
+    }
+    await executeApprove(actionable);
   };
 
   const handleConfirmReject = async () => {
@@ -312,13 +333,19 @@ export function ApprovalsView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {selectedAdvisoryCount > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600" />
+                {selectedAdvisoryCount} {selectedAdvisoryCount === 1 ? "advisory" : "advisories"} in selection
+              </span>
+            )}
             <button
               type="button"
               disabled={busy || !hasActionableSelected}
               onClick={() => handleBatchApprove(selectedRows)}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-35"
             >
-              <CheckCircle2 className="h-3.5 w-3.5" /> Approve ({selectedRows.filter((r) => r.status !== "APPROVED").length})
+              <CheckCircle2 className="h-3.5 w-3.5" /> Approve ({selectedActionableRows.length})
             </button>
             <button
               type="button"
@@ -449,7 +476,20 @@ export function ApprovalsView({
                         );
                       })}
                       <td className="px-3 py-3">
-                        <StatusBadge status={r.status} editedByApprover={r.editedByApprover} />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge status={r.status} editedByApprover={r.editedByApprover} />
+                          {(r.advisoryCount ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openInspect(r, "MATRIX")}
+                              title={(r.advisories ?? []).map((a) => `${a.rule}: ${a.message}`).join("\n")}
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0 text-amber-600" />
+                              {r.advisoryCount} {r.advisoryCount === 1 ? "advisory" : "advisories"}
+                            </button>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
@@ -507,6 +547,12 @@ export function ApprovalsView({
         country={bootstrap.tenant.holidayCountry}
         lowPoWarnHours={bootstrap.systemParameters.lowPoWarnHours}
         hasWhiteLabel={bootstrap.licenseStatus.unlockedFeatures.includes("WHITE_LABEL")}
+        advisories={
+          inspectDetail
+            ? (rows.find((r) => r.headerId === inspectDetail.header.id)?.advisories ?? [])
+            : []
+        }
+        escapeDisabled={Boolean(approveConfirmTargets || rejectModalOpen)}
         onClose={() => setInspectDetail(null)}
         onEditAsLead={
           inspectDetail
@@ -538,10 +584,87 @@ export function ApprovalsView({
         }
       />
 
+      {/* Approve with Advisories Confirmation Modal */}
+      {approveConfirmTargets && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => setApproveConfirmTargets(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm approval with open advisories"
+        >
+          <div
+            className="modal-surface w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const flagged = approveConfirmTargets.filter((r) => (r.advisoryCount ?? 0) > 0);
+              const totalAdv = flagged.reduce((s, r) => s + (r.advisoryCount ?? 0), 0);
+              return (
+                <>
+                  <div className="flex items-start gap-3">
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                      <AlertTriangle className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Approve {approveConfirmTargets.length} {approveConfirmTargets.length === 1 ? "timesheet" : "timesheets"} with open advisories?
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-600">
+                        {flagged.length} of {approveConfirmTargets.length} selected {approveConfirmTargets.length === 1 ? "timesheet has" : "timesheets have"}{" "}
+                        <strong>{totalAdv} open {totalAdv === 1 ? "advisory" : "advisories"}</strong>. Approved timesheets feed directly into finance exports.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 max-h-56 space-y-2 overflow-y-auto rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs">
+                    {flagged.map((row) => (
+                      <div key={row.headerId} className="rounded-lg border border-amber-200/80 bg-white px-3 py-2">
+                        <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
+                          <span>{row.employeeName}</span>
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            {row.advisoryCount} {row.advisoryCount === 1 ? "advisory" : "advisories"}
+                          </span>
+                        </div>
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-900">
+                          {(row.advisories ?? []).map((adv, idx) => (
+                            <li key={idx}>
+                              <span className="font-mono font-semibold">{adv.rule}:</span> {adv.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-4 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setApproveConfirmTargets(null)}
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel &amp; Review
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void executeApprove(approveConfirmTargets)}
+                      className="rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
+                    >
+                      Approve Anyway
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
       {/* Reject Modal */}
       {rejectModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setRejectModalOpen(false)}
           role="dialog"
           aria-modal="true"

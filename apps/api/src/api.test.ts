@@ -562,4 +562,77 @@ describe("@taktsheet/api with ACID SQLite adapter", () => {
       adapter.close();
     }
   });
+
+  it("surfaces open advisories on /api/approvals and rejects negative PO budgets on /api/admin/po-budgets", async () => {
+    const adapter = new SqliteStorageAdapter(":memory:", { mode: "demo" });
+    const app = buildServer(adapter);
+
+    try {
+      const tsRes = await app.inject({ method: "GET", url: "/api/timesheets/u-cons-1/202612" });
+      assert.equal(tsRes.statusCode, 200);
+      const ts = tsRes.json();
+
+      // Release with STD booked on Saturday 2026-12-05
+      const relRes = await app.inject({
+        method: "POST",
+        url: "/api/timesheets/release",
+        payload: {
+          userId: "u-cons-1",
+          periodYm: "202612",
+          expectedVersion: ts.header.version,
+          actorId: "u-cons-1",
+          actorRole: "CONSULTANT",
+          lines: [
+            { workDate: "2026-12-04", costObjectId: "co-1", serviceCode: "STD", hours: 8 },
+            { workDate: "2026-12-05", costObjectId: "co-1", serviceCode: "STD", hours: 4 }
+          ]
+        }
+      });
+      assert.equal(relRes.statusCode, 200);
+
+      const appRes = await app.inject({ method: "GET", url: "/api/approvals?periodYm=202612" });
+      assert.equal(appRes.statusCode, 200);
+      const rows = appRes.json() as { userId: string; advisoryCount: number; advisories: { rule: string; severity: string }[] }[];
+      const elena = rows.find((r) => r.userId === "u-cons-1");
+      assert.ok(elena);
+      assert.equal(elena.advisoryCount, 1);
+      assert.equal(elena.advisories[0].rule, "R5");
+      assert.equal(elena.advisories[0].severity, "WARNING");
+
+      // Negative PO budget must be rejected with HTTP 400 and clear error message
+      const negPoRes = await app.inject({
+        method: "POST",
+        url: "/api/admin/po-budgets",
+        payload: {
+          userId: "u-cons-1",
+          periodYm: "202612",
+          allocatedHours: -25,
+          poNumber: "PO-2026-101",
+          poItem: "L1",
+          actorId: "u-admin-1"
+        }
+      });
+      assert.equal(negPoRes.statusCode, 400);
+      assert.match(String(negPoRes.json().error), /greater than or equal to 0/i);
+
+      // Zero PO budget is valid
+      const zeroPoRes = await app.inject({
+        method: "POST",
+        url: "/api/admin/po-budgets",
+        payload: {
+          userId: "u-cons-1",
+          periodYm: "202612",
+          allocatedHours: 0,
+          poNumber: "PO-2026-101",
+          poItem: "L1",
+          actorId: "u-admin-1"
+        }
+      });
+      assert.equal(zeroPoRes.statusCode, 200);
+      assert.equal(zeroPoRes.json().allocatedHours, 0);
+    } finally {
+      await app.close();
+      adapter.close();
+    }
+  });
 });
