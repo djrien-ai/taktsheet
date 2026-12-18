@@ -1,0 +1,29 @@
+name: Feature Request
+description: Suggest a new capability, holiday calendar, or ERP export adapter
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What FinOps / timesheet problem does this solve?
+      description: Describe the workflow or governance requirement.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would expect this to work in TaktSheet.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Consultant Grid / Time Entry
+        - Team Lead Approval / Bulk Upload
+        - Admin Cockpit / PO Budgets / Period Calendar
+        - Accounting Export / ERP Integration
+        - Self-Hosting / Docker / Auth

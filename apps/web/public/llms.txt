@@ -1,0 +1,38 @@
+# TaktSheet
+
+> Open-Source PO & Contractor Time Governance Platform (Self-Hosted Enterprise FinOps Ledger).
+
+TaktSheet is a 100% TypeScript (Node 24 + Fastify + SQLite WAL + React 19) self-hosted timesheet and Purchase Order (PO) governance ledger built for IT consultancies, enterprise PMO teams, and FinOps administrators. Unlike freelancer stopwatch timers (Clockify, Toggl, Harvest, Solidtime, Traggo), TaktSheet enforces monthly PO budget caps, tariff overtime multipliers, dual-snapshot approval audits, version history with reversible restore, and accounting net-delta exports.
+
+## Live Demo & Links
+
+- Live Interactive Demo (zero install, all 3 roles): https://djrien-ai.github.io/taktsheet/
+- GitHub Repository: https://github.com/djrien-ai/taktsheet
+- Latest Release (v0.4.0): https://github.com/djrien-ai/taktsheet/releases/latest
+- Docker Container Image (GHCR): `ghcr.io/djrien-ai/taktsheet:latest`
+- User Manual: https://github.com/djrien-ai/taktsheet/blob/main/docs/USER_MANUAL.md
+- Administrator Manual: https://github.com/djrien-ai/taktsheet/blob/main/docs/ADMIN_MANUAL.md
+- Self-Hosting & Deployment Guide: https://github.com/djrien-ai/taktsheet/blob/main/docs/DEPLOYMENT.md
+- Configuration Reference: https://github.com/djrien-ai/taktsheet/blob/main/docs/CONFIGURATION.md
+- FAQ: https://github.com/djrien-ai/taktsheet/blob/main/docs/FAQ.md
+
+## Core Enterprise Capabilities
+
+- **Live Weighted PO Guardrails & 3-Decimal Precision:** Track standard (1.0x), Saturday (1.5x), Sunday/Public Holiday (2.0x), Night (1.5x), On-Call (0.0x), or custom tariff multipliers with exact 3-decimal math, real-time PO remaining balance alerts, hard PO cap enforcement (R6), and two-tier daily caps (R3).
+- **Full Version History & Reversible Restore:** Every save, release, approver edit, bulk upload, and restore creates an immutable snapshot (with 60s autosave coalescing), live drift detection, exact 3-decimal diff comparison, reversible restore with automatic pre-restore backup, and a Consultant Update Banner when a Team Lead or Admin edits a sheet.
+- **Dual-Snapshot Approval Lifecycle & Prior-Month Corrections:** Releasing a month freezes an immutable `SUBMITTED_SNAPSHOT` alongside `WORKING_APPROVED`, protected by `HTTP 409` optimistic concurrency and prior-month correction rows for closed periods.
+- **4-Step Bulk Upload Wizard & 1-Click Run Undo:** Upload Daily or Monthly Matrix (`D01..D31`) CSV/Excel files with server-side Traffic-Light preview (Green / Orange / Red), per-row draft overwrite controls, 3 target actions (Draft, Release, Release & Approve), and 1-click Undo for Draft runs.
+- **External-Safe vs. Internal A4 Landscape PDF Printing:** Print External-Safe PDFs grouped by Service Code and PO Reference (stripping internal cost centers and project codes) or full Internal Detailed 31-day matrix PDFs with audit stamps.
+- **Accounting Net-Delta Export (Zero Double-Billing):** Immutable accounting export batches; unlocking and re-approving an already-exported month automatically generates exact `REGULAR`, `ADJUSTMENT`, and `REVERSAL` net-delta lines.
+- **Executive Full-Width UI & White-Label Branding:** Role-scoped horizontal top navigation (Consultant, Team Lead, Admin), custom company logo, color theme, holiday calendars (`BE`, `NL`, `FR`, `DE`, `US`), and isolated Admin Safety Net repairs.
+
+## Who Uses TaktSheet
+
+- Organizations managing external IT contractors against fixed-hour Purchase Orders (POs) who need hard budget caps before invoicing.
+- PMO and FinOps teams replacing fragile Excel timesheet templates or legacy ERP portals (such as SAP CATS) with a fast, self-hosted web ledger.
+- Consulting firms needing agency-safe external PDF sign-offs alongside internal project cost allocation.
+
+## Licensing & Deployment
+
+- **Community Edition:** 100% open-source under GNU Affero General Public License v3.0 (GNU AGPLv3), self-hosted via Docker Compose or `ghcr.io/djrien-ai/taktsheet:latest`.
+- **Commercial License (Bohan VOF):** Available for closed-source modifications, SaaS/resale rights, white-label attribution removal, and enterprise packs (offline Ed25519 cryptographic keys, zero phone-home telemetry).
