@@ -1,6 +1,6 @@
 {
   "name": "taktsheet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "TaktSheet: Open-Source PO & Contractor Time Governance Platform (Self-Hosted Enterprise FinOps Ledger)",
   "license": "AGPL-3.0-only",

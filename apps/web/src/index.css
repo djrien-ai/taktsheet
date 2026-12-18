@@ -1,29 +1,28 @@
-/* Hallmark · scope: app · theme: taktsheet-ledger (brand) · posture: restrained · nav: sidebar · footer: none · hero: none */
-/* Critique: Quiet slate-ink chrome with semantic tokens, sentence-case ledger labels, and deliberate focus/press states so PO budgets and the 31-day matrix carry the signal. */
 @import "tailwindcss";
 
 @theme {
-  --color-surface-page: oklch(97.8% 0.004 248);
-  --color-surface-card: oklch(99.4% 0.002 248);
-  --color-surface-raised: oklch(95.2% 0.007 248);
-  --color-surface-print: oklch(99.6% 0.001 248);
-  --color-sidebar-dark: oklch(17.5% 0.024 256);
-  --color-ink-primary: oklch(21.5% 0.026 254);
-  --color-ink-secondary: oklch(44.5% 0.024 252);
-  --color-ink-muted: oklch(54.8% 0.021 252);
-  --color-ink-on-brand: oklch(98.4% 0.004 248);
-  --color-line-subtle: oklch(90.6% 0.011 250);
-  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --color-surface-page: #f5f7fa;
+  --color-surface-card: #ffffff;
+  --color-surface-raised: #eef2f6;
+  --color-surface-print: #ffffff;
+  --color-sidebar-dark: #13212f;
+  --color-ink-primary: #13212f;
+  --color-ink-secondary: #486581;
+  --color-ink-muted: #5b6977;
+  --color-ink-on-brand: #ffffff;
+  --color-line-subtle: #dfe5ec;
+  --font-sans: "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
 :root {
   --brand-primary: #025da4;
-  --brand-soft: color-mix(in srgb, var(--brand-primary) 10%, var(--color-surface-card));
-  --brand-soft-border: color-mix(in srgb, var(--brand-primary) 26%, var(--color-surface-card));
-  --brand-hover: color-mix(in srgb, var(--brand-primary) 86%, var(--color-ink-primary));
-  --shadow-sticky-col: 2px 0 4px -2px color-mix(in srgb, var(--color-ink-primary) 7%, transparent);
-  --shadow-modal: 0 12px 32px -8px color-mix(in srgb, var(--color-ink-primary) 18%, transparent);
+  --brand-soft: color-mix(in srgb, var(--brand-primary) 9%, #ffffff);
+  --brand-soft-border: color-mix(in srgb, var(--brand-primary) 26%, #ffffff);
+  --brand-hover: color-mix(in srgb, var(--brand-primary) 86%, #0b1622);
+  --shadow-card: 0 1px 3px rgba(16, 42, 67, 0.08);
+  --shadow-sticky-col: 2px 0 4px -2px rgba(16, 42, 67, 0.09);
+  --shadow-modal: 0 14px 36px -8px rgba(16, 42, 67, 0.24);
   --ease-ledger: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -35,9 +34,9 @@
 
   body {
     font-family: var(--font-sans);
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     background-color: var(--color-surface-page);
     color: var(--color-ink-primary);
+    -webkit-font-smoothing: antialiased;
   }
 
   button:not(:disabled),
@@ -58,19 +57,16 @@
     outline-offset: 2px;
   }
 
-  button:not(:disabled):active {
-    transform: scale(0.985);
-  }
-
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 }
 
+/* ---------- Core Brand Utilities ---------- */
 .btn-brand {
   background-color: var(--brand-primary);
-  color: var(--color-ink-on-brand);
-  transition: background-color 140ms var(--ease-ledger), transform 120ms var(--ease-ledger);
+  color: #ffffff;
+  transition: background-color 140ms var(--ease-ledger);
 }
 .btn-brand:hover:not(:disabled) {
   background-color: var(--brand-hover);
@@ -89,6 +85,150 @@
 }
 .modal-surface {
   box-shadow: var(--shadow-modal);
+}
+
+/* ---------- TRACE-Inspired Executive Top Chrome ---------- */
+.trc-header {
+  background-color: var(--brand-primary);
+  color: #ffffff;
+  min-height: 56px;
+}
+.trc-header-light {
+  background-color: #ffffff;
+  color: #13212f;
+  border-bottom: 1px solid #dfe5ec;
+  min-height: 56px;
+}
+.trc-nav-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+  padding: 0.5rem 0.125rem;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.92);
+  border-bottom: 2px solid transparent;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+.trc-nav-link:hover:not(:disabled) {
+  color: #ffffff;
+  border-bottom-color: rgba(255, 255, 255, 0.55);
+}
+.trc-nav-link[data-active="true"] {
+  color: #ffffff;
+  font-weight: 600;
+  border-bottom-color: #ffffff;
+}
+.trc-nav-link[data-danger="true"] {
+  color: #ffd3c4;
+}
+.trc-nav-link[data-danger="true"][data-active="true"] {
+  color: #ffffff;
+  border-bottom-color: #ff8a65;
+}
+.trc-nav-link:disabled {
+  color: rgba(255, 255, 255, 0.52);
+  cursor: not-allowed;
+}
+
+.trc-header-light .trc-nav-link {
+  color: #486581;
+}
+.trc-header-light .trc-nav-link:hover:not(:disabled) {
+  color: #13212f;
+  border-bottom-color: rgba(2, 93, 164, 0.35);
+}
+.trc-header-light .trc-nav-link[data-active="true"] {
+  color: var(--brand-primary);
+  font-weight: 600;
+  border-bottom-color: var(--brand-primary);
+}
+.trc-header-light .trc-nav-link[data-danger="true"] {
+  color: #b91c1c;
+}
+.trc-header-light .trc-nav-link[data-danger="true"][data-active="true"] {
+  border-bottom-color: #dc2626;
+}
+.trc-header-light .trc-nav-link:disabled {
+  color: #94a3b8;
+}
+
+.trc-context-bar {
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+  min-height: 42px;
+}
+
+.trc-intro-strip {
+  background: #f0f6fc;
+  border-bottom: 1px solid #d4e4f4;
+}
+
+/* ---------- TRACE-Inspired Executive Cards & 3px Top-Accent KPI Strip ---------- */
+.trc-card {
+  background: #ffffff;
+  border: 1px solid #dfe5ec;
+  border-radius: 8px;
+  box-shadow: var(--shadow-card);
+}
+.trc-form-card {
+  background: #ffffff;
+  border: 1px solid #dfe5ec;
+  border-left: 4px solid var(--brand-primary);
+  border-radius: 8px;
+  box-shadow: var(--shadow-card);
+}
+.trc-form-card-danger {
+  border-left-color: #bb0000;
+}
+
+.trc-kpi {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-top: 3px solid var(--brand-primary);
+  border-radius: 8px;
+  box-shadow: var(--shadow-card);
+  padding: 0.55rem 0.85rem;
+  min-width: 0;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+.trc-kpi-clickable {
+  cursor: pointer;
+}
+.trc-kpi-clickable:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--brand-primary) 16%, transparent);
+}
+.trc-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #5b6977;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Spreadsheet Precision & Totals ---------- */
+.trc-third-dec {
+  border-bottom: 2px dotted var(--brand-primary) !important;
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+}
+.trc-grid-total-row td {
+  background-color: #eaf2fa;
+  border-top: 2px solid #b8d4f0;
+  color: #084c87;
+  font-weight: 700;
+}
+.trc-history-banner {
+  background: #eaf4fe;
+  border: 1px solid #b8d8f8;
+  border-left: 4px solid var(--brand-primary);
+  border-radius: 6px;
 }
 
 input[type="number"]::-webkit-inner-spin-button,
@@ -113,10 +253,6 @@ input[type="number"] {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-
-  button:not(:disabled):active {
-    transform: none;
-  }
 }
 
 @media print {
@@ -127,7 +263,7 @@ input[type="number"] {
     display: block !important;
   }
   body {
-    background: var(--color-surface-print) !important;
+    background: #ffffff !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -140,8 +276,8 @@ input[type="number"] {
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
-    background: var(--color-surface-print) !important;
-    color: var(--color-ink-primary) !important;
+    background: #ffffff !important;
+    color: #102a43 !important;
   }
   .taktsheet-print-portal thead {
     display: table-header-group;

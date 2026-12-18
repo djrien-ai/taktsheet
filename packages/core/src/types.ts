@@ -162,6 +162,52 @@ export interface TimesheetHeader {
   updatedAt: string;
 }
 
+export type VersionSource =
+  | "SAVE_DRAFT"
+  | "RELEASE"
+  | "APPROVER_EDIT"
+  | "APPROVE"
+  | "REJECT"
+  | "UNAPPROVE"
+  | "CORRECTION_REQ"
+  | "ADMIN_OVERRIDE"
+  | "BULK_UPLOAD"
+  | "BULK_UNDO"
+  | "RESTORE"
+  | "INIT";
+
+export interface TimesheetVersion {
+  id: string;
+  headerId: string;
+  tenantId: string;
+  userId: string;
+  periodYm: string;
+  versionNo: number;
+  action: string;
+  source: VersionSource;
+  statusAtTime: TimesheetStatus;
+  actorId: string;
+  actorName: string;
+  actorRole: Role;
+  createdAt: string;
+  totalHours: number;
+  weightedHours: number;
+  fingerprint: string;
+  hasLines: boolean;
+  lines: TimesheetLineInput[];
+  note: string | null;
+  runId: string | null;
+  sourceVersionNo: number | null;
+}
+
+export interface LastModifiedByOtherInfo {
+  actorName: string;
+  actorRole: Role;
+  action: string;
+  createdAt: string;
+  versionNo: number;
+}
+
 export interface TimesheetDetail {
   header: TimesheetHeader;
   activeLines: TimesheetLine[];
@@ -172,11 +218,14 @@ export interface TimesheetDetail {
   baseTotal: number;
   weightedTotal: number;
   poRemaining: number | null;
+  fingerprint: string;
+  lastModifiedByOther: LastModifiedByOtherInfo | null;
   verifiedAt: string;
 }
 
 export interface SystemParameters {
   allowApproverUnapprove: boolean;
+  allowApproverBulkUpload: boolean;
   allowAdminSuperApprove: boolean;
   lowPoWarnHours: number;
   maxDailyHours: number;
@@ -319,11 +368,36 @@ export interface BulkTimesheetUploadItem {
   lines: TimesheetLineInput[];
 }
 
+export type BulkTimesheetTargetAction = "SAVE_DRAFT" | "SAVE_AND_RELEASE" | "SAVE_RELEASE_APPROVE";
+
+export type BulkTrafficColor = "GREEN" | "ORANGE" | "RED";
+
+export interface BulkUploadPreviewGroup {
+  key: string;
+  userId: string;
+  externalEmpId: string;
+  employeeName: string;
+  periodYm: string;
+  color: BulkTrafficColor;
+  existingStatus: TimesheetStatus | null;
+  existingHours: number;
+  newHours: number;
+  newWeightedHours: number;
+  poRemainingAfter: number | null;
+  lineCount: number;
+  reasons: string[];
+  warnings: string[];
+  canOverwriteDraft: boolean;
+}
+
 export interface BulkTimesheetUploadCommand {
   tenantId: string;
   actorId: string;
-  targetAction: "SAVE_DRAFT" | "SAVE_AND_RELEASE";
+  actorRole?: Role;
+  fileName?: string;
+  targetAction: BulkTimesheetTargetAction;
   skipLockedMonths: boolean;
+  overwriteUserPeriods?: string[];
   items: BulkTimesheetUploadItem[];
 }
 
@@ -341,10 +415,45 @@ export interface BulkTimesheetUploadItemResult {
 }
 
 export interface BulkTimesheetUploadResult {
+  runId?: string;
   importedCount: number;
   skippedCount: number;
   failedCount: number;
   results: BulkTimesheetUploadItemResult[];
+}
+
+export interface BulkUploadRunItemSnapshot {
+  userId: string;
+  externalEmpId: string;
+  employeeName: string;
+  periodYm: string;
+  result: "IMPORTED" | "SKIPPED_LOCKED" | "FAILED";
+  hadHeaderBefore: boolean;
+  previousStatus: TimesheetStatus | null;
+  previousDraftLines: TimesheetLineInput[];
+  previousVersion: number | null;
+  newHours: number;
+  message: string;
+}
+
+export interface BulkUploadRun {
+  id: string;
+  tenantId: string;
+  fileName: string;
+  actorId: string;
+  actorName: string;
+  actorRole: Role;
+  targetAction: BulkTimesheetTargetAction;
+  status: "COMPLETED" | "PARTIAL" | "UNDONE";
+  importedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  createdAt: string;
+  undoneAt: string | null;
+  undoneBy: string | null;
+  canUndo: boolean;
+  noUndoReason: string | null;
+  items: BulkUploadRunItemSnapshot[];
 }
 
 export interface ExportBatchLine {
@@ -473,6 +582,15 @@ export interface CorrectionRequestCommand extends MutationActor {
   comment: string;
 }
 
+export interface RestoreVersionCommand extends MutationActor {
+  tenantId: string;
+  userId: string;
+  periodYm: string;
+  versionId: string;
+  expectedVersion: number;
+  note?: string;
+}
+
 export interface AdminUnlockCommand extends MutationActor {
   tenantId: string;
   userId: string;
@@ -526,7 +644,18 @@ export interface StorageAdapter {
   ): Promise<{ inserted: number; updated: number; skipped: number }>;
 
   adminUnlock(cmd: AdminUnlockCommand): Promise<TimesheetDetail>;
+  listTimesheetVersions(tenantId: string, userId: string, periodYm: string): Promise<TimesheetVersion[]>;
+  restoreTimesheetVersion(cmd: RestoreVersionCommand): Promise<TimesheetDetail>;
+  previewBulkUpload(
+    tenantId: string,
+    actorId: string,
+    actorRole: Role,
+    targetAction: BulkTimesheetTargetAction,
+    items: BulkTimesheetUploadItem[]
+  ): Promise<BulkUploadPreviewGroup[]>;
   bulkUploadTimesheets(cmd: BulkTimesheetUploadCommand): Promise<BulkTimesheetUploadResult>;
+  listBulkUploadRuns(tenantId: string, limit?: number): Promise<BulkUploadRun[]>;
+  undoBulkUploadRun(tenantId: string, runId: string, actorId: string, actorRole: Role): Promise<BulkUploadRun>;
   previewAccountingExport(tenantId: string, periodYm: string): Promise<ExportBatchLine[]>;
   executeAccountingExport(tenantId: string, periodYm: string, actorId: string): Promise<ExportBatch>;
   listExportBatches(tenantId: string, periodYm?: string): Promise<ExportBatch[]>;

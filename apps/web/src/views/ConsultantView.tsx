@@ -4,18 +4,21 @@ import {
   calcWeightedHours,
   countWorkingDaysBetween,
   DEFAULT_TENANT_ID,
+  formatCompact3Hours,
   formatCompactHours,
+  formatDisplayHours,
   getDayOfWeekUtc,
   getDaysInMonth,
   getPoHealthStatus,
   getPublicHolidays,
   getWeeksInMonth,
   getWorkingDaysInMonth,
+  hasThirdDecimal,
   isWeekend,
   isWorkingDay,
   normalizeCorrectionPeriod,
   parseDayHoursInput,
-  round2,
+  round3,
   shiftPeriodYm,
   validateTimesheet,
   ValidationFailedError,
@@ -32,14 +35,15 @@ import {
   ArrowLeft,
   CalendarClock,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Copy,
   FileText,
+  History,
+  Info,
   Lock,
   Plus,
+  Printer,
   Redo2,
   Repeat,
   Search,
@@ -47,6 +51,7 @@ import {
   ShieldAlert,
   Trash2,
   Undo2,
+  X,
   Zap
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -55,10 +60,13 @@ import { InspectionModal } from "../components/InspectionModal";
 import {
   formatCorrectionBadge,
   formatHours,
+  formatLocalDateTime,
   formatPeriodLabel,
   formatTimeHm,
+  HoursWithPrecision,
   StatusBadge
 } from "../components/StatusBadge";
+import { VersionHistoryModal } from "../components/VersionHistoryModal";
 
 interface GridRow {
   rowId: string;
@@ -104,7 +112,7 @@ function linesToGridRows(
       };
       map.set(key, row);
     }
-    row.hoursByDate[l.workDate] = round2((row.hoursByDate[l.workDate] ?? 0) + l.hours);
+    row.hoursByDate[l.workDate] = round3((row.hoursByDate[l.workDate] ?? 0) + l.hours);
   }
   return [...map.values()].sort((a, b) => {
     if (Boolean(a.correctionPeriod) !== Boolean(b.correctionPeriod)) return a.correctionPeriod ? 1 : -1;
@@ -122,7 +130,7 @@ function gridRowsToLines(rows: GridRow[]): TimesheetLineInput[] {
           workDate,
           costObjectId: row.costObjectId,
           serviceCode: row.serviceCode,
-          hours: round2(hours),
+          hours: round3(hours),
           correctionPeriod: cp
         });
       }
@@ -157,10 +165,10 @@ function normalizeLinesKey(
   lines: Pick<TimesheetLineInput, "workDate" | "costObjectId" | "serviceCode" | "hours" | "correctionPeriod">[]
 ): string {
   return lines
-    .filter((l) => round2(l.hours) !== 0)
+    .filter((l) => round3(l.hours) !== 0)
     .map(
       (l) =>
-        `${l.workDate}|${l.costObjectId}|${l.serviceCode}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}|${round2(l.hours).toFixed(2)}`
+        `${l.workDate}|${l.costObjectId}|${l.serviceCode}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}|${round3(l.hours).toFixed(3)}`
     )
     .sort()
     .join(";");
@@ -189,8 +197,17 @@ export function ConsultantView({
   const [gridMode, setGridMode] = useState<"WEEK" | "MONTH">("WEEK");
   const [weekIdx, setWeekIdx] = useState(0);
   const [showWeekends, setShowWeekends] = useState(true);
-  const [showAllKpis, setShowAllKpis] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyPeriodOverride, setHistoryPeriodOverride] = useState<string | null>(null);
+  const [monthPrintDetail, setMonthPrintDetail] = useState<TimesheetDetail | null>(null);
+  const [dismissedBannerKey, setDismissedBannerKey] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem("taktsheet_dismissed_hist_banner");
+    } catch {
+      return null;
+    }
+  });
 
   // Drag-to-fill state
   const [dragFill, setDragFill] = useState<{ rowId: string; value: number; startCol: number; endCol: number } | null>(null);
@@ -520,11 +537,21 @@ export function ConsultantView({
     return showWeekends ? raw : raw.filter((d) => !isWeekend(d));
   }, [allDays, gridMode, showWeekends, weekIdx, weeks]);
 
+  const monthSelectOptions = useMemo(() => {
+    const set = new Set<string>(bootstrap.periodCutoffs.map((c) => c.periodYm));
+    set.add(periodYm);
+    const activeYear = Number(periodYm.slice(0, 4));
+    for (let m = 1; m <= 12; m++) {
+      set.add(`${activeYear}${String(m).padStart(2, "0")}`);
+    }
+    return [...set].sort((a, b) => b.localeCompare(a));
+  }, [bootstrap.periodCutoffs, periodYm]);
+
   const dailyTotals = useMemo(() => {
     const sums: Record<string, number> = {};
     for (const r of rows) {
       for (const [d, h] of Object.entries(r.hoursByDate)) {
-        sums[d] = round2((sums[d] ?? 0) + h);
+        sums[d] = round3((sums[d] ?? 0) + h);
       }
     }
     return sums;
@@ -537,7 +564,7 @@ export function ConsultantView({
       const cp = normalizeCorrectionPeriod(r.correctionPeriod) ?? "";
       for (const [d, h] of Object.entries(r.hoursByDate)) {
         const key = `${d}|${cp}`;
-        sums[key] = round2((sums[key] ?? 0) + h);
+        sums[key] = round3((sums[key] ?? 0) + h);
       }
     }
     return sums;
@@ -679,7 +706,7 @@ export function ConsultantView({
       const currentRow = currentRows.find((r) => r.rowId === rowId);
       const currentVal = currentRow?.hoursByDate[isoDate] ?? 0;
 
-      if (Math.abs(parsed.value - currentVal) > 0.001) {
+      if (Math.abs(parsed.value - currentVal) > 0.0004) {
         const nextRows = currentRows.map((r) => {
           if (r.rowId !== rowId) return r;
           const nextHours = { ...r.hoursByDate };
@@ -695,7 +722,8 @@ export function ConsultantView({
       }
 
       if (parsed.convertedFromHm) {
-        onToast(`${raw.trim()} -> ${parsed.value.toFixed(2)} h`, "info");
+        const disp = formatDisplayHours(parsed.value);
+        onToast(`${raw.trim()} -> ${disp.has3rd ? disp.exact : disp.text} h`, "info");
       }
       return true;
     },
@@ -1138,26 +1166,36 @@ export function ConsultantView({
   const workingDaysLeft = detail?.periodCutoff
     ? countWorkingDaysBetween(new Date().toISOString().slice(0, 10), detail.periodCutoff.consultantCutoff, bootstrap.tenant.holidayCountry)
     : 0;
-  const poPctRaw = livePoAllocated && livePoAllocated > 0 ? Math.round((liveWeighted / livePoAllocated) * 100) : 0;
-  const poPctArc = Math.min(100, poPctRaw);
+
+  const historyBannerKey = detail?.lastModifiedByOther
+    ? `${detail.header.id}:v${detail.lastModifiedByOther.versionNo}`
+    : null;
+  const showHistoryBanner = Boolean(
+    !approverEditMode &&
+      detail?.lastModifiedByOther &&
+      historyBannerKey &&
+      dismissedBannerKey !== historyBannerKey
+  );
 
   // MY MONTHS VIEW
   if (viewTab === "MONTHS") {
     const activeYear = Number(periodYm.slice(0, 4));
     return (
-      <div className="space-y-5">
+      <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">My Months ({activeYear})</h1>
-            <p className="text-xs text-slate-500">Annual submission history, PO utilization, and audit status for {activeUser?.fullName}.</p>
+            <h1 className="text-[18px] font-semibold tracking-tight text-slate-900">My months ({activeYear})</h1>
+            <p className="text-xs text-slate-500">
+              Status of each month, with the deadline and available actions for {activeUser?.fullName}.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs">
+            <div className="inline-flex items-center rounded-md border border-slate-300 bg-white p-0.5">
               <button
                 type="button"
                 aria-label="Previous year"
                 onClick={() => onChangePeriod(`${activeYear - 1}${periodYm.slice(4, 6)}`)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -1166,7 +1204,7 @@ export function ConsultantView({
                 type="button"
                 aria-label="Next year"
                 onClick={() => onChangePeriod(`${activeYear + 1}${periodYm.slice(4, 6)}`)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -1175,7 +1213,7 @@ export function ConsultantView({
               <select
                 value={activeUserId}
                 onChange={(e) => onChangeUser(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs"
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
               >
                 {bootstrap.users.filter((u) => u.active).map((u) => (
                   <option key={u.id} value={u.id}>
@@ -1187,125 +1225,207 @@ export function ConsultantView({
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+        <div className="trc-card overflow-x-auto">
+          <table className="w-full text-left text-[12.5px]">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <tr>
-                <th className="px-5 py-3 font-semibold">Period</th>
-                <th className="px-4 py-3 text-right font-semibold">Base Hours</th>
-                <th className="px-4 py-3 text-right font-semibold">Weighted PO</th>
-                <th className="px-4 py-3 font-semibold">Status</th>
-                <th className="px-4 py-3 font-semibold">Submitted</th>
-                <th className="px-4 py-3 font-semibold">Deadline</th>
-                <th className="px-5 py-3 text-right font-semibold">Open</th>
+                <th className="px-4 py-2.5 font-semibold">Month</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Worked hours</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Weighted PO hours</th>
+                <th className="px-4 py-2.5 font-semibold">Status</th>
+                <th className="px-4 py-2.5 font-semibold">Released on</th>
+                <th className="px-4 py-2.5 font-semibold">Deadline</th>
+                <th className="px-4 py-2.5 text-right font-semibold">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {myMonths.map((m) => (
                 <tr key={m.header.periodYm} className="hover:bg-slate-50/70">
-                  <td className="px-5 py-3 font-semibold text-slate-900">{formatPeriodLabel(m.header.periodYm)}</td>
-                  <td className="tabular-nums px-4 py-3 text-right font-medium">{formatHours(m.baseTotal)}</td>
-                  <td className="text-brand tabular-nums px-4 py-3 text-right font-semibold">{formatHours(m.weightedTotal)}</td>
-                  <td className="px-4 py-3">
-                    <StatusBadge status={m.header.status} editedByApprover={m.header.editedByApprover} />
+                  <td className="px-4 py-2.5 font-semibold text-slate-900">{formatPeriodLabel(m.header.periodYm)}</td>
+                  <td className="px-4 py-2.5 text-right font-medium text-slate-800">
+                    <HoursWithPrecision hours={m.baseTotal} />
                   </td>
-                  <td className="font-mono px-4 py-3 text-slate-500">{m.header.submittedAt ? m.header.submittedAt.slice(0, 10) : "-"}</td>
-                  <td className="font-mono px-4 py-3 text-slate-500">{m.periodCutoff?.consultantCutoff ?? "-"}</td>
-                  <td className="px-5 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onChangePeriod(m.header.periodYm);
-                        onSwitchToGrid?.();
-                      }}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      Open Grid
-                    </button>
+                  <td className="text-brand px-4 py-2.5 text-right font-semibold">
+                    <HoursWithPrecision hours={m.weightedTotal} />
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <StatusBadge status={m.header.status} editedByApprover={m.header.editedByApprover} />
+                    {m.header.lastComment && (
+                      <div className="mt-0.5 max-w-xs truncate text-[11px] text-slate-500" title={m.header.lastComment}>
+                        {m.header.lastComment}
+                      </div>
+                    )}
+                  </td>
+                  <td className="font-mono px-4 py-2.5 text-xs text-slate-600">{m.header.submittedAt ? m.header.submittedAt.slice(0, 10) : "-"}</td>
+                  <td className="font-mono px-4 py-2.5 text-xs text-slate-600">{m.periodCutoff?.consultantCutoff ?? "-"}</td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangePeriod(m.header.periodYm);
+                          onSwitchToGrid?.();
+                        }}
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHistoryPeriodOverride(m.header.periodYm);
+                          setHistoryOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                        title="View version history"
+                      >
+                        <History className="h-3.5 w-3.5" /> History
+                      </button>
+                      {(m.header.status === "RELEASED" || m.header.status === "APPROVED" || m.header.status === "CORRECTION_REQ") && (
+                        <button
+                          type="button"
+                          onClick={() => setMonthPrintDetail(m)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                          title="Inspect & Print A4 PDF"
+                        >
+                          <Printer className="h-3.5 w-3.5" /> Print
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+
+        <VersionHistoryModal
+          open={historyOpen}
+          adapter={adapter}
+          bootstrap={bootstrap}
+          userId={activeUserId}
+          periodYm={historyPeriodOverride ?? periodYm}
+          actorId={actorId}
+          actorRole={actorRole}
+          onClose={() => {
+            setHistoryOpen(false);
+            setHistoryPeriodOverride(null);
+          }}
+          onRestored={() => {
+            void adapter.listUserMonths(DEFAULT_TENANT_ID, activeUserId, activeYear).then(setMyMonths);
+          }}
+          onToast={onToast}
+        />
+
+        <InspectionModal
+          open={monthPrintDetail !== null}
+          detail={monthPrintDetail}
+          tenant={bootstrap.tenant}
+          user={activeUser}
+          orgUnit={activeOrg}
+          costObjects={bootstrap.costObjects}
+          serviceCodes={bootstrap.serviceCodes}
+          country={bootstrap.tenant.holidayCountry}
+          lowPoWarnHours={bootstrap.systemParameters.lowPoWarnHours}
+          hasWhiteLabel={bootstrap.licenseStatus.unlockedFeatures.includes("WHITE_LABEL")}
+          onClose={() => setMonthPrintDetail(null)}
+        />
       </div>
     );
   }
 
   return (
-    <div className="space-y-4 pb-20">
-      {/* Approver Edit Mode Banner */}
+    <div className="space-y-3.5 pb-16">
+      {/* Team Lead Edit Mode Banner (TRACE style) */}
       {approverEditMode && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-sidebar-dark px-5 py-3.5 text-white shadow-sm">
-          <div className="flex items-center gap-3">
-            <FileText className="h-5 w-5 text-sky-300" />
-            <div>
-              <div className="text-sm font-semibold">
-                Approver Edit Mode · {activeUser?.fullName} ({formatPeriodLabel(periodYm)})
-              </div>
-              <div className="text-xs text-slate-300">
-                Changes update only the working copy. The consultant’s original submitted snapshot remains immutable.
-              </div>
+        <div className="trc-form-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div>
+            <div className="text-[14px] font-semibold text-slate-900">
+              Team Lead Edit Mode: {activeUser?.fullName} ({activeUser?.externalEmpId}) - {formatPeriodLabel(periodYm)}
+            </div>
+            <div className="mt-0.5 text-xs text-slate-600">
+              You are editing this consultant&apos;s timesheet as Team Lead. The version the consultant released is preserved in Version History.
             </div>
           </div>
-          {onExitApproverEdit && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onExitApproverEdit}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium hover:bg-white/20"
+              onClick={() => {
+                setHistoryPeriodOverride(null);
+                setHistoryOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <ArrowLeft className="h-3.5 w-3.5" /> Back to Approvals
+              <History className="h-3.5 w-3.5" /> History
             </button>
-          )}
+            {onExitApproverEdit && (
+              <button
+                type="button"
+                onClick={onExitApproverEdit}
+                className="btn-brand inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> Back to Approval Worklist
+              </button>
+            )}
+          </div>
         </div>
       )}
 
-      {/* UNIFIED CLEAN PAGE HEADER */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">{formatPeriodLabel(periodYm)}</h1>
-              {detail && <StatusBadge status={detail.header.status} editedByApprover={detail.header.editedByApprover} />}
-            </div>
-            <p className="text-xs text-slate-500">
-              {activeUser?.fullName} ({activeUser?.externalEmpId}) · {activeOrg?.name ?? "-"}
-            </p>
-          </div>
-
-          <div className="flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs">
+      {/* TRACE-STYLE PERIOD & SCALE BAR */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Month Picker with Dropdown */}
+          <div className="inline-flex items-center rounded-md border border-slate-300 bg-white">
             <button
               type="button"
+              disabled={approverEditMode}
               onClick={() => onChangePeriod(shiftPeriodYm(periodYm, -1))}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
               title="Previous month"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
+            <select
+              aria-label="Accounting month"
+              disabled={approverEditMode}
+              value={periodYm}
+              onChange={(e) => onChangePeriod(e.target.value)}
+              className="bg-transparent px-2 py-1 text-[13px] font-semibold text-slate-900 focus:outline-none disabled:opacity-60"
+            >
+              {monthSelectOptions.map((ym) => (
+                <option key={ym} value={ym}>
+                  {formatPeriodLabel(ym)}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
+              disabled={approverEditMode}
               onClick={() => onChangePeriod(shiftPeriodYm(periodYm, 1))}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-35"
               title="Next month"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
 
+          {/* Week Picker right next to Month Picker */}
           {gridMode === "WEEK" && (
-            <div className="flex items-center rounded-xl border border-slate-200 bg-white px-1 py-0.5 shadow-2xs">
+            <div className="inline-flex items-center rounded-md border border-slate-300 bg-white">
               <button
                 type="button"
                 disabled={weekIdx === 0}
                 onClick={() => setWeekIdx((w) => Math.max(0, w - 1))}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                title="Previous week"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-4 w-4" />
               </button>
               <select
+                aria-label="Active week"
                 value={weekIdx}
                 onChange={(e) => setWeekIdx(Number(e.target.value))}
-                className="bg-transparent px-1.5 text-xs font-semibold text-slate-700 focus:outline-none"
+                className="bg-transparent px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none"
               >
                 {weeks.map((w, idx) => (
                   <option key={w.index} value={idx}>
@@ -1317,223 +1437,233 @@ export function ConsultantView({
                 type="button"
                 disabled={weekIdx >= weeks.length - 1}
                 onClick={() => setWeekIdx((w) => Math.min(weeks.length - 1, w + 1))}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                title="Next week"
               >
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-4 w-4" />
               </button>
             </div>
           )}
+
+          <span className="hidden text-xs text-slate-500 md:inline">
+            {activeUser?.fullName}, {activeUser?.externalEmpId}
+          </span>
         </div>
 
-        {/* Right Controls */}
-        <div className="flex flex-wrap items-center gap-2">
-          {onChangeUser && !approverEditMode && (
-            <select
-              value={activeUserId}
-              onChange={(e) => onChangeUser(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs"
-            >
-              {bootstrap.users.filter((u) => u.active).map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.fullName}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <div className="flex rounded-xl border border-slate-200 bg-white p-0.5 text-xs font-semibold shadow-2xs">
+        {/* Right: Calm Week / Full Month Segmented Switch + Show Weekends */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-xs font-semibold">
             <button
               type="button"
               onClick={() => setGridMode("WEEK")}
-              className={`rounded-lg px-2.5 py-1 transition ${gridMode === "WEEK" ? "btn-brand" : "text-slate-600 hover:text-slate-900"}`}
+              className={`rounded px-3 py-1 transition ${gridMode === "WEEK" ? "btn-brand" : "text-slate-600 hover:text-slate-900"}`}
             >
-              Week
+              Week view
             </button>
             <button
               type="button"
               onClick={() => setGridMode("MONTH")}
-              className={`rounded-lg px-2.5 py-1 transition ${gridMode === "MONTH" ? "btn-brand" : "text-slate-600 hover:text-slate-900"}`}
+              className={`rounded px-3 py-1 transition ${gridMode === "MONTH" ? "btn-brand" : "text-slate-600 hover:text-slate-900"}`}
             >
-              Month
+              Full month
             </button>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-2xs">
-            <input type="checkbox" checked={showWeekends} onChange={(e) => setShowWeekends(e.target.checked)} className="rounded" />
-            Wknd
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={showWeekends}
+              onChange={(e) => setShowWeekends(e.target.checked)}
+              className="rounded"
+            />
+            Show weekends
           </label>
         </div>
       </div>
 
-      {/* COMPACT VISUAL PO PULSE & DAILY SPARK-BAR STRIP */}
+      {/* TRACE-STYLE 7-CARD SINGLE-ROW KPI STRIP */}
       {detail && (
-        <div className="space-y-2.5">
-          <div className="grid gap-3 lg:grid-cols-12">
-            {/* PO Ledger Visual Ring + Bar */}
-            <div
-              className={`flex items-center gap-4 rounded-2xl border bg-white p-4 shadow-2xs lg:col-span-7 ${
-                poHealth === "EXCEEDED"
-                  ? "border-rose-300 ring-2 ring-rose-100"
-                  : poHealth === "LOW"
-                    ? "border-amber-300"
-                    : "border-slate-200/90"
-              }`}
-            >
-              {/* SVG Circular Gauge */}
-              <div className="relative flex h-14 w-14 shrink-0 items-center justify-center">
-                <svg className="h-14 w-14 -rotate-90" viewBox="0 0 36 36" aria-hidden="true">
-                  <circle cx="18" cy="18" r="15.9155" fill="none" stroke="var(--color-surface-raised)" strokeWidth="3.2" />
-                  <circle
-                    cx="18"
-                    cy="18"
-                    r="15.9155"
-                    fill="none"
-                    stroke={poHealth === "EXCEEDED" ? "#e11d48" : poHealth === "LOW" ? "#d97706" : "var(--brand-primary)"}
-                    strokeWidth="3.2"
-                    strokeLinecap="round"
-                    strokeDasharray={`${poPctArc}, 100`}
-                  />
-                </svg>
-                <span className={`tabular-nums absolute text-[11px] font-bold ${poHealth === "EXCEEDED" ? "text-rose-600" : "text-slate-800"}`}>
-                  {poPctRaw}%
-                </span>
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-7">
+            <div className="trc-kpi">
+              <div className="trc-kpi-label">Hours this month</div>
+              <div className="mt-1 text-xl font-bold text-slate-900">
+                <HoursWithPrecision hours={liveBase} />
               </div>
+            </div>
 
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-500">
-                    Weighted PO Budget {detail.poBudget ? `· ${detail.poBudget.poNumber}` : ""}
-                  </span>
-                  <span className="text-xs text-slate-500">
-                    Cutoff: <strong className="font-mono text-slate-700">{detail.periodCutoff?.consultantCutoff ?? "Open"}</strong>
-                    {workingDaysLeft > 0 ? ` (${workingDaysLeft}d left)` : ""}
-                  </span>
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-baseline gap-3">
+            <div
+              className="trc-kpi"
+              title="Hours counted against the PO this month according to service code weighting multipliers."
+            >
+              <div className="trc-kpi-label">Weighted PO hours</div>
+              <div className="mt-1 text-xl font-bold text-brand">
+                <HoursWithPrecision hours={liveWeighted} />
+              </div>
+            </div>
+
+            <div
+              className="trc-kpi"
+              title={
+                detail.poBudget
+                  ? `${detail.poBudget.poNumber} / ${detail.poBudget.poItem}: ${livePoAllocated} h allocated`
+                  : "No PO budget assigned for this period"
+              }
+            >
+              <div className="trc-kpi-label">PO balance remaining</div>
+              <div className="mt-1.5">
+                {livePoRemaining !== null ? (
                   <span
-                    className={`tabular-nums text-2xl font-bold ${
-                      poHealth === "EXCEEDED" ? "text-rose-600" : poHealth === "LOW" ? "text-amber-600" : "text-emerald-700"
+                    className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-bold text-white ${
+                      poHealth === "EXCEEDED"
+                        ? "bg-[#bb0000]"
+                        : poHealth === "LOW"
+                          ? "bg-[#e9730c]"
+                          : "bg-[#107e3e]"
                     }`}
                   >
-                    {livePoRemaining !== null ? formatHours(livePoRemaining) : "No Cap"}
+                    <HoursWithPrecision hours={livePoRemaining} />
                   </span>
-                  {livePoAllocated !== null && (
-                    <span className="tabular-nums text-xs text-slate-500">
-                      left of {livePoAllocated} h · <strong className="text-brand">{liveWeighted.toFixed(1)} h</strong> weighted ({liveBase.toFixed(1)} h raw)
-                    </span>
-                  )}
-                </div>
+                ) : (
+                  <span className="inline-flex items-center rounded bg-slate-200 px-2 py-0.5 text-xs font-semibold text-slate-700">
+                    No PO cap
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Mini Daily Spark-Bar Chart + Expand 7 KPIs */}
-            <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs lg:col-span-5">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                  <span>Daily pace ({workingDaysFilled}/{workingDays.length} days)</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowAllKpis((v) => !v)}
-                    className="inline-flex items-center gap-0.5 font-semibold text-slate-600 hover:text-slate-900"
-                  >
-                    {showAllKpis ? "Less" : "7 KPIs"}
-                    {showAllKpis ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                  </button>
-                </div>
-
-                {/* Crisp SVG Mini Bar Chart (full month daily pace) */}
-                <div className="mt-2 flex h-10 items-end gap-[2px]">
-                  {allDays.map((d) => {
-                    const h = dailyTotals[d] ?? 0;
-                    const cap = bootstrap.systemParameters.maxDailyHours || 12;
-                    const heightPct = Math.min(100, Math.round((h / Math.max(8, cap)) * 100));
-                    const isHol = Boolean(holidays[d]);
-                    return (
-                      <div key={d} className="group relative flex h-full flex-1 flex-col justify-end" title={`${d}: ${formatCompactHours(h)}h${isHol ? ` (${holidays[d]})` : ""}`}>
-                        <div
-                          className={`w-full rounded-t-xs transition-colors duration-150 ${
-                            h > 24.005
-                              ? "bg-rose-500"
-                              : h > cap + 0.005
-                                ? "bg-amber-500"
-                                : h > 0
-                                  ? "bg-[var(--brand-primary)]"
-                                  : isHol
-                                    ? "bg-amber-200"
-                                    : "bg-slate-100"
-                          }`}
-                          style={{ height: `${Math.max(12, heightPct)}%` }}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
+            <div className="trc-kpi">
+              <div className="trc-kpi-label">Working days filled</div>
+              <div className="tabular-nums mt-1 text-xl font-bold text-slate-900">
+                {workingDaysFilled} <span className="text-xs font-normal text-slate-500">/ {workingDays.length}</span>
               </div>
             </div>
+
+            <div className="trc-kpi">
+              <div className="trc-kpi-label">Status</div>
+              <div className="mt-1.5">
+                <StatusBadge status={detail.header.status} editedByApprover={detail.header.editedByApprover} inverted />
+              </div>
+            </div>
+
+            <div className="trc-kpi">
+              <div className="trc-kpi-label">Deadline</div>
+              <div className="mt-1.5 font-mono text-[13.5px] font-semibold text-slate-900">
+                {detail.periodCutoff?.consultantCutoff ?? "Open"}
+                {workingDaysLeft > 0 && (
+                  <span className="ml-1 font-sans text-[11px] font-normal text-slate-500">({workingDaysLeft}d)</span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowIssuesPopover((v) => !v)}
+              className="trc-kpi trc-kpi-clickable text-left"
+              title="Click to inspect validation checks"
+            >
+              <div className="trc-kpi-label">Open issues</div>
+              <div
+                className={`tabular-nums mt-1 text-xl font-bold ${
+                  errorCount > 0 ? "text-[#bb0000]" : combinedIssues.length > 0 ? "text-[#e9730c]" : "text-[#107e3e]"
+                }`}
+              >
+                {errorCount}
+                {errorCount === 0 && combinedIssues.length > 0 && (
+                  <span className="ml-1.5 text-[11px] font-semibold text-amber-700">
+                    ({combinedIssues.length} adv.)
+                  </span>
+                )}
+              </div>
+            </button>
           </div>
 
-          {/* Expandable Full 7 FinOps KPIs */}
-          {showAllKpis && (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
-              {[
-                { label: "Raw Hours", value: formatHours(liveBase), cls: "text-slate-900" },
-                { label: "Weighted PO", value: formatHours(liveWeighted), cls: "text-brand" },
-                { label: "PO Left", value: livePoRemaining !== null ? formatHours(livePoRemaining) : "-", cls: poHealth === "EXCEEDED" ? "text-rose-600" : "text-emerald-700" },
-                { label: "Working Days", value: `${workingDaysFilled}/${workingDays.length}`, cls: "text-slate-900" },
-                { label: "Status", value: detail.header.status, cls: "text-slate-800" },
-                { label: "Cutoff", value: detail.periodCutoff?.consultantCutoff ?? "-", cls: "text-slate-800 font-mono" },
-                { label: "Open Issues", value: String(errorCount), cls: errorCount > 0 ? "text-rose-600" : "text-emerald-700" }
-              ].map((k) => (
-                <div key={k.label} className="rounded-xl border border-slate-200/80 bg-white px-3 py-2.5">
-                  <div className="text-[11px] font-medium text-slate-500">{k.label}</div>
-                  <div className={`tabular-nums mt-0.5 text-sm font-bold ${k.cls}`}>{k.value}</div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Contextual Alerts */}
+          {/* Contextual Alerts & Consultant Update Banner */}
           {poHealth === "EXCEEDED" && (
-            <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800">
+            <div className="flex items-center gap-2 rounded-md border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-900">
               <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600" />
               PO budget exceeded by {Math.abs(livePoRemaining ?? 0).toFixed(2)} weighted hours. Adjust bookings or request a PO extension before releasing.
             </div>
           )}
           {poHealth === "LOW" && (
-            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
+            <div className="flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-950">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-              Approaching PO cap: {livePoRemaining?.toFixed(2)} weighted hours remaining on {detail.poBudget?.poNumber}.
+              Low PO balance: {livePoRemaining?.toFixed(2)} weighted hours remaining on {detail.poBudget?.poNumber}.
             </div>
           )}
           {isPeriodLocked && !approverEditMode && (
-            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-100/80 px-4 py-2.5 text-xs font-medium text-slate-700">
+            <div className="flex items-center gap-2 rounded-md border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-medium text-slate-700">
               <Lock className="h-4 w-4 shrink-0 text-slate-500" />
               {detail.header.status === "APPROVED"
-                ? "Month approved and locked. Inspect/print A4 PDF or contact an Admin to unlock."
+                ? "Month approved and locked. Print A4 PDF, inspect Version History, or contact an Admin to unlock."
                 : detail.header.status === "RELEASED"
-                  ? "Month released for approval. Inspect/print A4 PDF or click Ask Correction in the footer."
-                  : `Month locked (${detail.header.status}). Inspect/print A4 PDF or contact FinOps Admin.`}
+                  ? "Month released for approval. Print A4 PDF, view Version History, or click Ask for correction below."
+                  : `Month locked (${detail.header.status}). Print A4 PDF or contact your FinOps Admin.`}
             </div>
           )}
           {detail.header.lastComment && (
-            <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
+            <div className="rounded-md border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-950">
               <strong>Note:</strong> {detail.header.lastComment}
+            </div>
+          )}
+          {showHistoryBanner && detail.lastModifiedByOther && (
+            <div className="trc-history-banner flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-900">
+                <Info className="h-4 w-4 shrink-0 text-brand" />
+                <span>
+                  This timesheet was updated by <strong>{detail.lastModifiedByOther.actorName}</strong> (
+                  {detail.lastModifiedByOther.actorRole === "ADMIN" ? "Administrator" : "Team Lead"}) on{" "}
+                  {formatLocalDateTime(detail.lastModifiedByOther.createdAt)}. Your earlier version is saved in History.
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryPeriodOverride(null);
+                    setHistoryOpen(true);
+                  }}
+                  className="btn-brand inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold"
+                >
+                  <History className="h-3.5 w-3.5" /> View history
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss update banner"
+                  onClick={() => {
+                    if (historyBannerKey) {
+                      setDismissedBannerKey(historyBannerKey);
+                      try {
+                        window.localStorage.setItem("taktsheet_dismissed_hist_banner", historyBannerKey);
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }}
+                  className="rounded p-1 text-slate-500 hover:bg-white/70 hover:text-slate-900"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
       )}
 
-      {/* MODERN KEYBOARD-FIRST SPREADSHEET WORKSPACE (ZERO RADIO BUTTONS!) */}
-      <div ref={gridContainerRef} className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* TRACE-INSPIRED SPREADSHEET WORKSPACE */}
+      <div ref={gridContainerRef} className="trc-card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-2 text-[13.5px] font-semibold text-slate-900">
+              {gridMode === "WEEK" ? `Booking lines (${weeks[weekIdx]?.label ?? ""})` : "Booking lines"}
+            </span>
             <button
               type="button"
               disabled={isPeriodLocked}
               onClick={handleAddLine}
-              className="btn-brand inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
+              className="btn-brand inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold disabled:opacity-40"
             >
-              <Plus className="h-3.5 w-3.5" /> Add Line
+              <Plus className="h-3.5 w-3.5" /> Add line
             </button>
             <button
               type="button"
@@ -1542,38 +1672,52 @@ export function ConsultantView({
                 setPriorCorrYm(shiftPeriodYm(periodYm, -1));
                 setPriorCorrOpen(true);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-40"
               title="Book forgotten hours from a previously closed month inside this open accounting period"
             >
               <CalendarClock className="h-3.5 w-3.5" /> Correction (prev. month)
             </button>
+            {gridMode === "WEEK" && (
+              <button
+                type="button"
+                disabled={isPeriodLocked || rows.length === 0}
+                onClick={() => {
+                  const targetId = activeRowId && rows.some((r) => r.rowId === activeRowId) ? activeRowId : rows[0]?.rowId;
+                  if (targetId) handleFillRowWeek(targetId, 8);
+                }}
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                title="Fill working days of the active week with 8h on the active row"
+              >
+                <Zap className="h-3.5 w-3.5 text-brand" /> Fill week (8h)
+              </button>
+            )}
             <button
               type="button"
               disabled={isPeriodLocked}
               onClick={handleCopyPrevMonth}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
             >
-              <Copy className="h-3.5 w-3.5" /> Copy Prev Month
+              <Copy className="h-3.5 w-3.5" /> Copy prev. month
             </button>
             {gridMode === "WEEK" && (
               <button
                 type="button"
                 disabled={isPeriodLocked}
                 onClick={handleRepeatLastWeek}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
-                <Repeat className="h-3.5 w-3.5" /> Repeat Last Week
+                <Repeat className="h-3.5 w-3.5" /> Repeat last week
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <span className="hidden md:inline">Supports decimals (7,5) &amp; hh:mm (7:30, 7u52) · Arrow keys ·</span>
+          <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+            <span className="hidden xl:inline">Decimals (6,705) &amp; hh:mm (7:30, 7u52) · Arrow keys ·</span>
             <button
               type="button"
               disabled={undoStack.length === 0 || isPeriodLocked}
               onClick={handleUndo}
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-30"
+              className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-50 disabled:opacity-30"
               title="Undo (Ctrl+Z)"
             >
               <Undo2 className="h-3.5 w-3.5" />
@@ -1582,7 +1726,7 @@ export function ConsultantView({
               type="button"
               disabled={redoStack.length === 0 || isPeriodLocked}
               onClick={handleRedo}
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-30"
+              className="rounded border border-slate-300 bg-white p-1 text-slate-600 hover:bg-slate-50 disabled:opacity-30"
               title="Redo (Ctrl+Shift+Z)"
             >
               <Redo2 className="h-3.5 w-3.5" />
@@ -1664,8 +1808,8 @@ export function ConsultantView({
                 const co = coMap.get(row.costObjectId);
                 const cp = normalizeCorrectionPeriod(row.correctionPeriod);
                 const isCorr = Boolean(cp);
-                const monthRowSum = round2(Object.values(row.hoursByDate).reduce((s, h) => s + h, 0));
-                const visibleRowSum = round2(visibleDays.reduce((s, d) => s + (row.hoursByDate[d] ?? 0), 0));
+                const monthRowSum = round3(Object.values(row.hoursByDate).reduce((s, h) => s + h, 0));
+                const visibleRowSum = round3(visibleDays.reduce((s, d) => s + (row.hoursByDate[d] ?? 0), 0));
 
                 return (
                   <tr
@@ -1758,6 +1902,7 @@ export function ConsultantView({
                       const cellDisabled = isPeriodLocked || invalidCorrDay;
                       const displayValue =
                         cellKey in draftCellText ? draftCellText[cellKey] : val !== undefined ? formatCompactHours(val) : "";
+                      const isThirdDec = val !== undefined && hasThirdDecimal(val);
                       const effDate = !invalidCorrDay ? resolveEffectiveRowDate(d, cp) : d;
                       const corrDayHint =
                         cp && !invalidCorrDay
@@ -1765,12 +1910,13 @@ export function ConsultantView({
                           : undefined;
                       const isHol = Boolean(holidays[d]);
                       const wknd = isWeekend(d);
+                      const isMonday = gridMode === "MONTH" && getDayOfWeekUtc(d) === 1 && cIdx > 0;
                       const bucketSum = bucketedDailyTotals[`${d}|${cp ?? ""}`] ?? 0;
-                      const overHardCap = bucketSum > 24.005;
+                      const overHardCap = bucketSum > 24.0005;
                       const overSoftCap =
                         !overHardCap &&
                         bootstrap.systemParameters.ruleModes.R3 !== "OFF" &&
-                        bucketSum > bootstrap.systemParameters.maxDailyHours + 0.005;
+                        bucketSum > bootstrap.systemParameters.maxDailyHours + 0.0005;
                       const inDragRange =
                         !invalidCorrDay &&
                         dragFill &&
@@ -1785,7 +1931,9 @@ export function ConsultantView({
                             ? `Hard physical 24h/day limit exceeded (${bucketSum.toFixed(2)} h)`
                             : overSoftCap
                               ? `Exceeds ${bootstrap.systemParameters.maxDailyHours}h daily cap (${bucketSum.toFixed(2)} h)`
-                              : corrDayHint;
+                              : isThirdDec
+                                ? `Exact value: ${val.toFixed(3)} h${corrDayHint ? ` (${corrDayHint})` : ""}`
+                                : corrDayHint;
 
                       return (
                         <td
@@ -1796,7 +1944,7 @@ export function ConsultantView({
                               setDragFill({ ...dragFill, endCol: cIdx });
                             }
                           }}
-                          className={`relative border-r border-slate-100 ${gridMode === "MONTH" ? "p-0.5" : "p-1"} ${
+                          className={`relative border-r border-slate-100 ${isMonday ? "border-l-2 border-l-slate-300" : ""} ${gridMode === "MONTH" ? "p-0.5" : "p-1"} ${
                             invalidCorrDay
                               ? "bg-slate-100/80"
                               : inDragRange
@@ -1810,9 +1958,9 @@ export function ConsultantView({
                                     : isCorr
                                       ? ""
                                       : isHol
-                                        ? "bg-amber-50/70"
+                                        ? "bg-[#fff3d6]"
                                         : wknd
-                                          ? "bg-slate-50"
+                                          ? "bg-[#eef1f4]"
                                           : ""
                           }`}
                         >
@@ -1831,6 +1979,9 @@ export function ConsultantView({
                                 skipBlurCellRef.current = null;
                               }
                               setActiveRowId(row.rowId);
+                              if (isThirdDec && !(cellKey in draftCellText) && val !== undefined) {
+                                setDraftCellText((prev) => ({ ...prev, [cellKey]: formatCompact3Hours(val) }));
+                              }
                               e.currentTarget.select();
                             }}
                             onBlur={(e) => {
@@ -1843,17 +1994,17 @@ export function ConsultantView({
                             onKeyDown={(e) => handleCellKeyDown(e, row.rowId, d, rIdx, cIdx)}
                             onChange={(e) => handleCellChange(row.rowId, d, e.target.value)}
                             placeholder={invalidCorrDay ? "" : "·"}
-                            className={`tabular-nums w-full rounded-md text-center transition focus:bg-white focus:ring-2 focus:outline-none disabled:bg-transparent ${
+                            className={`tabular-nums w-full rounded text-center transition focus:bg-white focus:ring-2 focus:outline-none disabled:bg-transparent ${
                               gridMode === "MONTH"
                                 ? "px-0.5 py-1 text-[11px] tracking-tight"
                                 : "px-1 py-1.5 text-xs"
-                            } ${
+                            } ${isThirdDec && !cellErr ? "trc-third-dec" : ""} ${
                               cellErr
                                 ? "bg-rose-50 font-semibold text-rose-800 ring-2 ring-rose-500 focus:ring-rose-500"
                                 : "focus:ring-[var(--brand-primary)]"
                             } ${
-                              !cellErr && displayValue ? "font-semibold text-slate-900" : !cellErr ? "text-slate-300" : ""
-                            } ${!cellErr && (overHardCap || (overSoftCap && bootstrap.systemParameters.ruleModes.R3 === "ERROR")) ? "text-rose-700" : ""}`}
+                              !cellErr && displayValue ? "font-semibold text-brand" : !cellErr ? "text-slate-300" : ""
+                            } ${!cellErr && (overHardCap || (overSoftCap && bootstrap.systemParameters.ruleModes.R3 === "ERROR")) ? "!text-rose-700" : ""}`}
                           />
                           {/* Excel-style Drag-to-Fill Handle */}
                           {!cellDisabled && !cellErr && val && val > 0 && (
@@ -1912,90 +2063,101 @@ export function ConsultantView({
                 );
               })}
 
-              {/* Daily Total Footer Row */}
-              <tr className="border-t-2 border-slate-200 bg-slate-50 font-bold text-slate-900">
+              {/* TRACE-STYLE FIXED BLUE TOTAL FOOTER ROW */}
+              <tr className="trc-grid-total-row">
                 <td
-                  className={`md:sticky md:left-0 md:z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-xs font-semibold text-slate-600 ${
+                  className={`md:sticky md:left-0 md:z-10 border-r border-[#b8d4f0] py-2 text-xs font-bold ${
                     gridMode === "MONTH" ? "px-3" : "px-4"
                   }`}
                   colSpan={2}
                 >
-                  Daily total
+                  Total
                 </td>
                 <td
-                  className={`tabular-nums md:sticky md:z-10 border-r border-slate-200 bg-slate-50 py-2.5 text-right md:sticky-col-shadow ${
+                  className={`tabular-nums md:sticky md:z-10 border-r border-[#b8d4f0] py-2 text-right md:sticky-col-shadow ${
                     gridMode === "MONTH"
                       ? "md:left-[311px] w-[54px] min-w-[54px] max-w-[54px] px-2 text-[11px]"
                       : "md:left-[332px] w-[58px] min-w-[58px] max-w-[58px] px-2"
                   }`}
                 >
-                  {formatCompactHours(liveBase)}
+                  <HoursWithPrecision hours={liveBase} unit="" />
                 </td>
-                {visibleDays.map((d) => {
+                {visibleDays.map((d, cIdx) => {
                   const sum = dailyTotals[d] ?? 0;
-                  const anyHard = Object.entries(bucketedDailyTotals).some(([k, v]) => k.startsWith(`${d}|`) && v > 24.005);
+                  const isMonday = gridMode === "MONTH" && getDayOfWeekUtc(d) === 1 && cIdx > 0;
+                  const anyHard = Object.entries(bucketedDailyTotals).some(([k, v]) => k.startsWith(`${d}|`) && v > 24.0005);
                   const overSoft =
                     !anyHard &&
                     bootstrap.systemParameters.ruleModes.R3 !== "OFF" &&
                     Object.entries(bucketedDailyTotals).some(
-                      ([k, v]) => k.startsWith(`${d}|`) && v > bootstrap.systemParameters.maxDailyHours + 0.005
+                      ([k, v]) => k.startsWith(`${d}|`) && v > bootstrap.systemParameters.maxDailyHours + 0.0005
                     );
                   return (
                     <td
                       key={d}
-                      className={`tabular-nums whitespace-nowrap border-r border-slate-100 py-2.5 text-center ${
-                        gridMode === "MONTH" ? "px-0.5 text-[11px] tracking-tight" : "px-1"
-                      } ${
+                      className={`tabular-nums whitespace-nowrap border-r border-[#d4e4f4] py-2 text-center ${
+                        isMonday ? "border-l-2 border-l-slate-300" : ""
+                      } ${gridMode === "MONTH" ? "px-0.5 text-[11px] tracking-tight" : "px-1"} ${
                         anyHard || (overSoft && bootstrap.systemParameters.ruleModes.R3 === "ERROR")
-                          ? "bg-rose-100 text-rose-700"
+                          ? "!bg-rose-100 !text-rose-800"
                           : overSoft
-                            ? "bg-amber-100 text-amber-800"
+                            ? "!bg-amber-100 !text-amber-900"
                             : sum > 0
-                              ? "text-slate-900"
-                              : "text-slate-300"
+                              ? ""
+                              : "opacity-40"
                       }`}
                     >
-                      {sum > 0 ? formatCompactHours(sum) : "·"}
+                      {sum > 0 ? <HoursWithPrecision hours={sum} unit="" /> : "·"}
                     </td>
                   );
                 })}
-                <td className="tabular-nums whitespace-nowrap bg-slate-100/80 px-2.5 py-2.5 text-right">
-                  {formatCompactHours(round2(visibleDays.reduce((s, d) => s + (dailyTotals[d] ?? 0), 0)))}
+                <td className="tabular-nums whitespace-nowrap px-2.5 py-2 text-right">
+                  <HoursWithPrecision hours={round3(visibleDays.reduce((s, d) => s + (dailyTotals[d] ?? 0), 0))} unit="" />
                 </td>
-                <td className="bg-slate-50" />
+                <td />
               </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* STICKY FLOATING ACTION BAR */}
+      {/* TRACE-STYLE ANCHORED ACTION FOOTER BAR */}
       {detail && (
-        <div className="no-print sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-md sm:px-5 sm:py-3">
+        <div className="no-print sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white px-4 py-2.5 shadow-md">
           <div className="relative flex items-center gap-3">
             <button
               type="button"
               onClick={() => setShowIssuesPopover((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold transition ${
                 errorCount > 0
-                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                  ? "border-rose-300 bg-rose-50 text-rose-800"
                   : combinedIssues.length > 0
-                    ? "border-amber-200 bg-amber-50 text-amber-800"
-                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : "border-emerald-300 bg-emerald-50 text-emerald-800"
               }`}
             >
               {errorCount > 0 ? <ShieldAlert className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
               {errorCount > 0 ? `${errorCount} Blocking Issue(s)` : combinedIssues.length > 0 ? `${combinedIssues.length} Advisory` : "Rules Clean"}
             </button>
-            <span className="hidden text-xs text-slate-400 sm:inline">
-              Verified {formatTimeHm(detail.verifiedAt)} · v{detail.header.version}
+            <span className="hidden text-xs text-slate-500 sm:inline">
+              {saveStatus === "SAVING" && !isPeriodLocked ? (
+                <span className="font-semibold text-slate-700">Saving draft...</span>
+              ) : isDirty && !isPeriodLocked ? (
+                <span className="font-semibold text-amber-700">
+                  {saveStatus === "ERROR" ? "Autosave blocked" : "Unsaved edits"}
+                </span>
+              ) : (
+                <span className="text-emerald-700 font-medium">
+                  Verified {formatTimeHm(detail.verifiedAt)} · v{detail.header.version}
+                </span>
+              )}
             </span>
 
             {showIssuesPopover && (
-              <div className="modal-surface absolute bottom-12 left-0 w-96 max-w-[90vw] rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="modal-surface absolute bottom-12 left-0 w-96 max-w-[90vw] rounded-lg border border-slate-200 bg-white p-4">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-900">Validation check</span>
-                  <button type="button" onClick={() => setShowIssuesPopover(false)} className="text-xs text-slate-400 hover:text-slate-700">
+                  <button type="button" onClick={() => setShowIssuesPopover(false)} className="text-xs text-slate-500 hover:text-slate-900">
                     Close
                   </button>
                 </div>
@@ -2006,7 +2168,7 @@ export function ConsultantView({
                     {combinedIssues.map((iss, i) => (
                       <li
                         key={i}
-                        className={`rounded-xl border p-2.5 ${
+                        className={`rounded-md border p-2.5 ${
                           iss.severity === "ERROR" ? "border-rose-200 bg-rose-50 text-rose-900" : "border-amber-200 bg-amber-50 text-amber-900"
                         }`}
                       >
@@ -2024,25 +2186,23 @@ export function ConsultantView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {saveStatus === "SAVING" && !isPeriodLocked ? (
-              <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-                Saving...
-              </span>
-            ) : isDirty && !isPeriodLocked ? (
-              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
-                {saveStatus === "ERROR" ? "Autosave blocked" : "Unsaved edits"}
-              </span>
-            ) : saveStatus === "SAVED" && !isPeriodLocked && !approverEditMode ? (
-              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
-                Draft saved
-              </span>
-            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setHistoryPeriodOverride(null);
+                setHistoryOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              title="View saved versions, compare changes, or restore an earlier version"
+            >
+              <History className="h-3.5 w-3.5" /> History
+            </button>
             <button
               type="button"
               onClick={() => setInspectOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <FileText className="h-3.5 w-3.5" /> A4 Report
+              <FileText className="h-3.5 w-3.5" /> Print timesheet
             </button>
 
             {approverEditMode ? (
@@ -2051,15 +2211,15 @@ export function ConsultantView({
                   type="button"
                   disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={() => handleApproverSave(false)}
-                  className="rounded-xl border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-semibold text-purple-900 hover:bg-purple-100 disabled:opacity-40"
+                  className="btn-brand rounded-md px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40"
                 >
-                  Save Working Copy
+                  Save Team Lead Changes
                 </button>
                 <button
                   type="button"
                   disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={() => handleApproverSave(true)}
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                  className="rounded-md bg-[#107e3e] px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >
                   Save &amp; Approve
                 </button>
@@ -2070,32 +2230,51 @@ export function ConsultantView({
                   <button
                     type="button"
                     onClick={() => setCorrectionOpen(true)}
-                    className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                    className="rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
                   >
-                    Ask Correction
+                    Ask for correction
+                  </button>
+                )}
+                {!isPeriodLocked && (
+                  <button
+                    type="button"
+                    disabled={busy || hasCellErrors}
+                    onClick={handleSave}
+                    className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    Save
                   </button>
                 )}
                 <button
                   type="button"
                   disabled={busy || isPeriodLocked || hasCellErrors}
-                  onClick={handleSave}
-                  className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40"
-                >
-                  Save Draft
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || isPeriodLocked || hasCellErrors}
                   onClick={handleOpenReleaseConfirm}
-                  className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#107e3e] px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
                 >
-                  <Send className="h-3.5 w-3.5" /> Release Month
+                  <Send className="h-3.5 w-3.5" /> Release
                 </button>
               </>
             )}
           </div>
         </div>
       )}
+
+      {/* Version History & Restore Drawer */}
+      <VersionHistoryModal
+        open={historyOpen}
+        adapter={adapter}
+        bootstrap={bootstrap}
+        userId={activeUserId}
+        periodYm={historyPeriodOverride ?? periodYm}
+        actorId={actorId}
+        actorRole={approverEditMode ? actorRole : "CONSULTANT"}
+        onClose={() => {
+          setHistoryOpen(false);
+          setHistoryPeriodOverride(null);
+        }}
+        onRestored={() => void loadTimesheet()}
+        onToast={onToast}
+      />
 
       {/* Search Booking Object Modal */}
       <CostObjectModal

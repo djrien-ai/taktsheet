@@ -14,7 +14,9 @@ import {
   type ApproveCommand,
   type ApproverEditCommand,
   type AuthSession,
+  type BulkTimesheetTargetAction,
   type BulkTimesheetUploadCommand,
+  type BulkTimesheetUploadItem,
   type CorrectionRequestCommand,
   type CostObject,
   type InitialSetupCommand,
@@ -23,6 +25,7 @@ import {
   type PoBudgetImportRow,
   type RejectCommand,
   type ReleaseCommand,
+  type RestoreVersionCommand,
   type SaveDraftCommand,
   type ServiceCode,
   type SystemParameters,
@@ -126,7 +129,7 @@ export function buildServer(adapter: SqliteStorageAdapter, options?: ServerOptio
       return reply.status(403).send({ error: "Administrator role required.", code: "FORBIDDEN" });
     }
     if (
-      (req.url.startsWith("/api/approvals") || req.url.startsWith("/api/audit")) &&
+      (req.url.startsWith("/api/approvals") || req.url.startsWith("/api/audit") || req.url.startsWith("/api/bulk-upload")) &&
       !hasAnyRole(user, "APPROVER", "ADMIN")
     ) {
       return reply.status(403).send({ error: "Approver or Administrator role required.", code: "FORBIDDEN" });
@@ -353,6 +356,81 @@ export function buildServer(adapter: SqliteStorageAdapter, options?: ServerOptio
     });
   });
 
+  // --- Version History & Restore Endpoints ---
+
+  app.get<{ Params: { userId: string; periodYm: string } }>(
+    "/api/timesheets/:userId/:periodYm/versions",
+    async (req) => {
+      assertSelfOrReviewer(req, req.params.userId);
+      if (!isValidYmParam(req.params.periodYm)) {
+        throw new Error(`Invalid period "${req.params.periodYm}". Expected YYYYMM.`);
+      }
+      return adapter.listTimesheetVersions(DEFAULT_TENANT_ID, req.params.userId, req.params.periodYm);
+    }
+  );
+
+  app.post<{ Body: RestoreVersionCommand }>("/api/timesheets/restore", async (req) => {
+    assertSelfOrReviewer(req, req.body.userId);
+    let actorRole = req.body.actorRole;
+    if (isProdMode && req.authUser) {
+      actorRole = highestRole(req.authUser);
+    }
+    return adapter.restoreTimesheetVersion({
+      ...req.body,
+      tenantId: DEFAULT_TENANT_ID,
+      actorId: resolveActorId(req, req.body.actorId),
+      actorRole
+    });
+  });
+
+  // --- Guided Bulk Upload & Runs (Team Lead + Admin) ---
+
+  app.post<{
+    Body: {
+      actorId?: string;
+      actorRole?: "CONSULTANT" | "APPROVER" | "ADMIN";
+      targetAction: BulkTimesheetTargetAction;
+      items: BulkTimesheetUploadItem[];
+    };
+  }>("/api/bulk-upload/preview", async (req) => {
+    const actorRole = requireApproverOrAdmin(req);
+    return adapter.previewBulkUpload(
+      DEFAULT_TENANT_ID,
+      resolveActorId(req, req.body.actorId),
+      actorRole,
+      req.body.targetAction,
+      req.body.items
+    );
+  });
+
+  app.post<{ Body: BulkTimesheetUploadCommand }>("/api/bulk-upload/execute", async (req) => {
+    const actorRole = requireApproverOrAdmin(req);
+    return adapter.bulkUploadTimesheets({
+      ...req.body,
+      tenantId: DEFAULT_TENANT_ID,
+      actorId: resolveActorId(req, req.body.actorId),
+      actorRole
+    });
+  });
+
+  app.get<{ Querystring: { limit?: string } }>("/api/bulk-upload/runs", async (req) => {
+    requireApproverOrAdmin(req);
+    return adapter.listBulkUploadRuns(DEFAULT_TENANT_ID, req.query.limit ? Number(req.query.limit) : 50);
+  });
+
+  app.post<{ Params: { runId: string }; Body: { actorId?: string; actorRole?: "APPROVER" | "ADMIN" } }>(
+    "/api/bulk-upload/runs/:runId/undo",
+    async (req) => {
+      const actorRole = requireApproverOrAdmin(req);
+      return adapter.undoBulkUploadRun(
+        DEFAULT_TENANT_ID,
+        req.params.runId,
+        resolveActorId(req, req.body?.actorId),
+        actorRole
+      );
+    }
+  );
+
   app.get<{
     Querystring: {
       periodYm: string;
@@ -416,7 +494,12 @@ export function buildServer(adapter: SqliteStorageAdapter, options?: ServerOptio
   );
 
   app.post<{ Body: BulkTimesheetUploadCommand }>("/api/admin/timesheets/bulk-upload", async (req) =>
-    adapter.bulkUploadTimesheets({ ...req.body, tenantId: DEFAULT_TENANT_ID, actorId: resolveActorId(req, req.body.actorId) })
+    adapter.bulkUploadTimesheets({
+      ...req.body,
+      tenantId: DEFAULT_TENANT_ID,
+      actorId: resolveActorId(req, req.body.actorId),
+      actorRole: "ADMIN"
+    })
   );
 
   app.get<{ Querystring: { periodYm: string } }>("/api/admin/exports/preview", async (req) =>

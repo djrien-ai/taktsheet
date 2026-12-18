@@ -218,20 +218,20 @@ export function BrandingView({ adapter, bootstrap, actorId, onRefreshBootstrap, 
 
             <div className="grid gap-4 sm:grid-cols-2 pt-1">
               <div>
-                <label className="block text-xs font-medium text-slate-600">Sidebar Appearance</label>
+                <label className="block text-xs font-medium text-slate-600">Header Appearance</label>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   {(["DARK", "LIGHT"] as SidebarStyle[]).map((style) => (
                     <button
                       key={style}
                       type="button"
                       onClick={() => setSidebarStyle(style)}
-                      className={`rounded-xl border px-3 py-2.5 text-left text-xs font-semibold transition ${
+                      className={`rounded-lg border px-3 py-2.5 text-left text-xs font-semibold transition ${
                         sidebarStyle === style ? "border-slate-900 bg-slate-50" : "border-slate-200 bg-white hover:bg-slate-50"
                       }`}
                     >
-                      <div>{style === "DARK" ? "Dark Executive" : "Light Minimal"}</div>
+                      <div>{style === "DARK" ? "Brand Color Header" : "Clean Light Header"}</div>
                       <div className="mt-0.5 text-[11px] font-normal text-slate-500">
-                        {style === "DARK" ? "Deep slate navigation rail" : "Crisp white Linear-style rail"}
+                        {style === "DARK" ? "Executive brand top navigation bar" : "Crisp white top bar with brand accents"}
                       </div>
                     </button>
                   ))}

@@ -1,5 +1,5 @@
 import { getDaysInMonth } from "./holidays.js";
-import { normalizeCorrectionPeriod, parseDayHoursInput, round2 } from "./math.js";
+import { normalizeCorrectionPeriod, parseDayHoursInput, round3 } from "./math.js";
 import type {
   BulkImportPreview,
   BulkImportPreviewRow,
@@ -42,7 +42,7 @@ function parseLocalizedNumber(raw: string): number {
     normalized = cleaned.replace(",", ".");
   }
   const n = Number(normalized);
-  return Number.isFinite(n) ? round2(n) : Number.NaN;
+  return Number.isFinite(n) ? round3(n) : Number.NaN;
 }
 
 export function parseBulkPoPaste(
@@ -618,7 +618,7 @@ export function parseBulkTimesheetPaste(
           grp.errors.push(`Unresolved row for ${grp.user.externalEmpId} blocks partial import: ${msg}`);
         }
       }
-      const totalHours = round2(grp.lines.reduce((s, l) => s + l.hours, 0));
+      const totalHours = round3(grp.lines.reduce((s, l) => s + l.hours, 0));
       if (grp.lines.length === 0 && grp.errors.length === 0) {
         grp.errors.push("No positive hour entries found for this consultant-month.");
       }

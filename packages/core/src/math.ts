@@ -14,17 +14,81 @@ export function round2(value: number): number {
   return res === 0 ? 0 : res;
 }
 
+/** Fixed-precision symmetric 3-decimal rounding avoiding IEEE-754 drift */
+export function round3(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const res = (sign * Math.round((Math.abs(value) + Number.EPSILON) * 1000)) / 1000;
+  return res === 0 ? 0 : res;
+}
+
+/** True when the 3rd decimal place is non-zero (e.g. 6.705, 7.867) */
+export function hasThirdDecimal(value: number): boolean {
+  const r3 = round3(value);
+  return Math.abs(r3 - round2(r3)) > 0.0004;
+}
+
+/** Display 2 decimals by default with exact 3-decimal tooltip when 3rd decimal is non-zero */
+export function formatDisplayHours(value: number): { text: string; exact: string; has3rd: boolean } {
+  const r3 = round3(value);
+  const has3rd = hasThirdDecimal(r3);
+  return {
+    text: round2(r3).toFixed(2),
+    exact: r3.toFixed(3),
+    has3rd
+  };
+}
+
 export function normalizeCorrectionPeriod(cp?: string | null): string | null {
   if (!cp) return null;
   const trimmed = cp.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/** Compact 2-decimal display for spreadsheet cells (e.g. 8, 7.5, 7.87) */
 export function formatCompactHours(value: number): string {
-  const r = round2(value);
+  const r = round2(round3(value));
   if (r === 0) return "0";
   if (Number.isInteger(r)) return String(r);
   return r.toFixed(2).replace(/0$/, "");
+}
+
+/** Compact 3-decimal display preserving exact 3rd decimal when non-zero (e.g. 8, 7.5, 6.705) */
+export function formatCompact3Hours(value: number): string {
+  const r = round3(value);
+  if (r === 0) return "0";
+  if (Number.isInteger(r)) return String(r);
+  return r.toFixed(3).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+/** Deterministic content fingerprint for timesheet lines (works identically in browser & Node) */
+export function computeLinesFingerprint(
+  lines: Pick<TimesheetLineInput, "workDate" | "costObjectId" | "serviceCode" | "hours" | "correctionPeriod">[]
+): string {
+  const aggregated = new Map<string, number>();
+  for (const l of lines) {
+    const h = round3(l.hours);
+    if (Math.abs(h) < 0.0005) continue;
+    const key = `${l.workDate}|${l.costObjectId}|${l.serviceCode}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}`;
+    aggregated.set(key, round3((aggregated.get(key) ?? 0) + h));
+  }
+  const canonical = [...aggregated.entries()]
+    .filter(([, h]) => Math.abs(h) >= 0.0005)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, h]) => `${k}=${h.toFixed(3)}`)
+    .join(";");
+
+  // Dual 32-bit FNV-1a hash -> 16-char uppercase hex digest
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < canonical.length; i++) {
+    const c = canonical.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i + 1) & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`.toUpperCase();
 }
 
 export interface ParsedHoursResult {
@@ -76,7 +140,7 @@ export function parseDayHoursInput(raw: string | number): ParsedHoursResult {
         error: `Hours value "${raw}" is out of range.`
       };
     }
-    const value = round2(raw);
+    const value = round3(raw);
     if (value === 0) {
       return { ok: true, empty: true, value: 0, normalized: "", convertedFromHm: false, error: "" };
     }
@@ -84,7 +148,7 @@ export function parseDayHoursInput(raw: string | number): ParsedHoursResult {
       ok: true,
       empty: false,
       value,
-      normalized: formatCompactHours(value),
+      normalized: formatCompact3Hours(value),
       convertedFromHm: false,
       error: ""
     };
@@ -177,27 +241,39 @@ export function parseDayHoursInput(raw: string | number): ParsedHoursResult {
         error: `Hours value "${trimmed}" is out of range.`
       };
     }
-    const value = round2(hours + mins / 60);
+    const value = round3(hours + mins / 60);
     return {
       ok: true,
       empty: false,
       value,
-      normalized: formatCompactHours(value),
+      normalized: formatCompact3Hours(value),
       convertedFromHm: true,
       error: ""
     };
   }
 
-  // Strict decimal with dot or EU comma ("8", "7.5", "7,6", ".5", ",5", "0.25")
-  if (/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(trimmed)) {
+  // Strict decimal with dot or EU comma ("8", "7.5", "7,6", ".5", ",5", "6.705") - up to 3 decimals preserved; 4+ rejected
+  const decMatch = /^(?:(\d+)(?:[.,](\d+))?|[.,](\d+))$/.exec(trimmed);
+  if (decMatch) {
+    const frac = decMatch[2] ?? decMatch[3] ?? "";
+    if (frac.length > 3) {
+      return {
+        ok: false,
+        empty: false,
+        value: 0,
+        normalized: "",
+        convertedFromHm: false,
+        error: `Up to 3 decimal places are allowed (got "${trimmed}").`
+      };
+    }
     const num = Number(trimmed.replace(",", "."));
     if (Number.isFinite(num) && num >= 0 && num <= 1_000_000) {
-      const value = round2(num);
+      const value = round3(num);
       return {
         ok: true,
         empty: false,
         value,
-        normalized: formatCompactHours(value),
+        normalized: formatCompact3Hours(value),
         convertedFromHm: false,
         error: ""
       };
@@ -225,7 +301,7 @@ export function getServiceWeightMap(serviceCodes: ServiceCode[]): Map<string, nu
 export function calcBaseHours(lines: Pick<TimesheetLineInput, "hours">[]): number {
   let sum = 0;
   for (const l of lines) {
-    sum = round2(sum + round2(l.hours));
+    sum = round3(sum + round3(l.hours));
   }
   return sum;
 }
@@ -238,7 +314,7 @@ export function calcWeightedHours(
   let sum = 0;
   for (const l of lines) {
     const w = weights.get(l.serviceCode) ?? 1;
-    sum = round2(sum + round2(round2(l.hours) * w));
+    sum = round3(sum + round3(round3(l.hours) * w));
   }
   return sum;
 }
@@ -252,14 +328,14 @@ export function calcServiceTotals(
     totals[sc.code] = 0;
   }
   for (const l of lines) {
-    totals[l.serviceCode] = round2((totals[l.serviceCode] ?? 0) + round2(l.hours));
+    totals[l.serviceCode] = round3((totals[l.serviceCode] ?? 0) + round3(l.hours));
   }
   return totals;
 }
 
 export function calcPoRemaining(allocatedHours: number | null, weightedTotal: number): number | null {
   if (allocatedHours === null || allocatedHours === undefined) return null;
-  return round2(allocatedHours - weightedTotal);
+  return round3(round3(allocatedHours) - round3(weightedTotal));
 }
 
 export function getPoHealthStatus(
@@ -267,14 +343,14 @@ export function getPoHealthStatus(
   lowPoWarnHours: number
 ): "OK" | "LOW" | "EXCEEDED" | "NONE" {
   if (poRemaining === null) return "NONE";
-  if (poRemaining < -0.005) return "EXCEEDED";
+  if (poRemaining < -0.0005) return "EXCEEDED";
   if (poRemaining < lowPoWarnHours) return "LOW";
   return "OK";
 }
 
 export function computeSnapshotDiff(
-  submittedSnapshot: TimesheetLine[],
-  workingLines: TimesheetLine[],
+  submittedSnapshot: TimesheetLineInput[],
+  workingLines: TimesheetLineInput[],
   costObjects: CostObject[]
 ): SnapshotDiffEntry[] {
   const coMap = new Map(costObjects.map((c) => [c.id, c]));
@@ -287,7 +363,8 @@ export function computeSnapshotDiff(
     `${l.costObjectId}|${l.serviceCode}|${l.workDate}|${normalizeCorrectionPeriod(l.correctionPeriod) ?? ""}`;
 
   for (const l of submittedSnapshot) {
-    if (l.hours === 0) continue;
+    const h = round3(l.hours);
+    if (h === 0) continue;
     const cp = normalizeCorrectionPeriod(l.correctionPeriod);
     const k = makeKey(l);
     const cur = map.get(k) ?? {
@@ -298,12 +375,13 @@ export function computeSnapshotDiff(
       sub: 0,
       wrk: 0
     };
-    cur.sub = round2(cur.sub + l.hours);
+    cur.sub = round3(cur.sub + h);
     map.set(k, cur);
   }
 
   for (const l of workingLines) {
-    if (l.hours === 0) continue;
+    const h = round3(l.hours);
+    if (h === 0) continue;
     const cp = normalizeCorrectionPeriod(l.correctionPeriod);
     const k = makeKey(l);
     const cur = map.get(k) ?? {
@@ -314,14 +392,14 @@ export function computeSnapshotDiff(
       sub: 0,
       wrk: 0
     };
-    cur.wrk = round2(cur.wrk + l.hours);
+    cur.wrk = round3(cur.wrk + h);
     map.set(k, cur);
   }
 
   const diffs: SnapshotDiffEntry[] = [];
   for (const [key, item] of map.entries()) {
-    const delta = round2(item.wrk - item.sub);
-    if (Math.abs(delta) > 0.005) {
+    const delta = round3(item.wrk - item.sub);
+    if (Math.abs(delta) > 0.0005) {
       const co = coMap.get(item.costObjectId);
       diffs.push({
         key,

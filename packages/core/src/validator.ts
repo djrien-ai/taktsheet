@@ -1,5 +1,5 @@
 import { getDayOfWeekUtc, getDaysInMonth, getPublicHolidays } from "./holidays.js";
-import { calcWeightedHours, normalizeCorrectionPeriod, round2 } from "./math.js";
+import { calcWeightedHours, normalizeCorrectionPeriod, round3 } from "./math.js";
 import type {
   CostObject,
   HolidayCountry,
@@ -153,7 +153,7 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
       continue;
     }
 
-    const hours = round2(line.hours);
+    const hours = round3(line.hours);
     if (hours === 0) continue;
 
     if (hours < 0) {
@@ -318,7 +318,7 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
       correctionPeriod: effectiveCp,
       sum: 0
     };
-    existingBucket.sum = round2(existingBucket.sum + hours);
+    existingBucket.sum = round3(existingBucket.sum + hours);
     dailyTotals.set(bucketKey, existingBucket);
   }
 
@@ -330,7 +330,7 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
       ? `${bucket.workDate} (Correction ${bucket.correctionPeriod})`
       : bucket.workDate;
 
-    if (bucket.sum > HARD_MAX_DAILY_HOURS + 0.005) {
+    if (bucket.sum > HARD_MAX_DAILY_HOURS + 0.0005) {
       issues.push({
         rule: "R3",
         severity: "ERROR",
@@ -340,7 +340,7 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
       continue;
     }
 
-    if (bucket.sum > ctx.params.maxDailyHours + 0.005) {
+    if (bucket.sum > ctx.params.maxDailyHours + 0.0005) {
       pushIssue(
         issues,
         ctx.params,
@@ -356,8 +356,8 @@ export function validateTimesheet(ctx: ValidationContext): ValidationIssue[] {
   if (enforcePoCap) {
     if (ctx.poBudget !== null) {
       const weighted = calcWeightedHours(ctx.lines, ctx.serviceCodes);
-      if (weighted > ctx.poBudget.allocatedHours + 0.005) {
-        const excess = round2(weighted - ctx.poBudget.allocatedHours);
+      if (weighted > ctx.poBudget.allocatedHours + 0.0005) {
+        const excess = round3(weighted - ctx.poBudget.allocatedHours);
         pushIssue(
           issues,
           ctx.params,

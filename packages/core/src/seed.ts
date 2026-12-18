@@ -1,6 +1,8 @@
 import { getWorkingDaysInMonth, proposeWorkingDayCutoffs } from "./holidays.js";
+import { calcBaseHours, calcWeightedHours, computeLinesFingerprint } from "./math.js";
 import type {
   AuditEvent,
+  BulkUploadRun,
   CostObject,
   ExportBatch,
   OrgUnit,
@@ -11,6 +13,7 @@ import type {
   Tenant,
   TimesheetHeader,
   TimesheetLine,
+  TimesheetVersion,
   User
 } from "./types.js";
 
@@ -26,6 +29,8 @@ export interface SeedDataset {
   poBudgets: PoBudget[];
   headers: TimesheetHeader[];
   lines: TimesheetLine[];
+  versions: TimesheetVersion[];
+  bulkUploadRuns: BulkUploadRun[];
   systemParameters: SystemParameters;
   auditEvents: AuditEvent[];
   exportBatches: ExportBatch[];
@@ -45,6 +50,7 @@ export function createStarterServiceCodes(tenantId: string): ServiceCode[] {
 export function createDefaultSystemParameters(actorId = "system"): SystemParameters {
   return {
     allowApproverUnapprove: true,
+    allowApproverBulkUpload: true,
     allowAdminSuperApprove: false,
     lowPoWarnHours: 24,
     maxDailyHours: 12,
@@ -567,6 +573,141 @@ export function createSeedDataset(): SeedDataset {
     }
   ];
 
+  // Seed realistic Version History snapshots so History, Compare, Restore & Consultant Update Banner work immediately
+  const makeLineInputs = (headerId: string, layer: TimesheetLine["layer"]) =>
+    lines
+      .filter((l) => l.headerId === headerId && l.layer === layer)
+      .map((l) => ({
+        workDate: l.workDate,
+        costObjectId: l.costObjectId,
+        serviceCode: l.serviceCode,
+        hours: l.hours,
+        correctionPeriod: l.correctionPeriod ?? null
+      }));
+
+  const elenaDecDraft = makeLineInputs(hElenaDec, "DRAFT");
+  const elenaNovSub = makeLineInputs(hElenaNov, "SUBMITTED_SNAPSHOT");
+  const lucasNovSub = makeLineInputs(hLucasNov, "SUBMITTED_SNAPSHOT");
+  const lucasNovWrk = makeLineInputs(hLucasNov, "WORKING_APPROVED");
+
+  const versions: TimesheetVersion[] = [
+    {
+      id: "ver-elena-dec-1",
+      headerId: hElenaDec,
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-1",
+      periodYm: "202612",
+      versionNo: 1,
+      action: "SAVE_DRAFT",
+      source: "SAVE_DRAFT",
+      statusAtTime: "DRAFT",
+      actorId: "u-cons-1",
+      actorName: "Elena Vermeulen",
+      actorRole: "CONSULTANT",
+      createdAt: "2026-12-04T09:45:00.000Z",
+      totalHours: calcBaseHours(elenaDecDraft),
+      weightedHours: calcWeightedHours(elenaDecDraft, serviceCodes),
+      fingerprint: computeLinesFingerprint(elenaDecDraft),
+      hasLines: true,
+      lines: elenaDecDraft,
+      note: "Saved draft hours including Nov 2026 correction line",
+      runId: null,
+      sourceVersionNo: null
+    },
+    {
+      id: "ver-elena-nov-1",
+      headerId: hElenaNov,
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-1",
+      periodYm: "202611",
+      versionNo: 1,
+      action: "RELEASE",
+      source: "RELEASE",
+      statusAtTime: "RELEASED",
+      actorId: "u-cons-1",
+      actorName: "Elena Vermeulen",
+      actorRole: "CONSULTANT",
+      createdAt: "2026-12-01T16:40:00.000Z",
+      totalHours: calcBaseHours(elenaNovSub),
+      weightedHours: calcWeightedHours(elenaNovSub, serviceCodes),
+      fingerprint: computeLinesFingerprint(elenaNovSub),
+      hasLines: true,
+      lines: elenaNovSub,
+      note: "Released by consultant for approval",
+      runId: null,
+      sourceVersionNo: null
+    },
+    {
+      id: "ver-elena-nov-2",
+      headerId: hElenaNov,
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-1",
+      periodYm: "202611",
+      versionNo: 2,
+      action: "APPROVE",
+      source: "APPROVE",
+      statusAtTime: "APPROVED",
+      actorId: "u-lead-1",
+      actorName: "Marc Willems",
+      actorRole: "APPROVER",
+      createdAt: "2026-12-02T09:15:00.000Z",
+      totalHours: calcBaseHours(elenaNovSub),
+      weightedHours: calcWeightedHours(elenaNovSub, serviceCodes),
+      fingerprint: computeLinesFingerprint(elenaNovSub),
+      hasLines: false,
+      lines: [],
+      note: "Approved against PO-2026-101",
+      runId: null,
+      sourceVersionNo: 1
+    },
+    {
+      id: "ver-lucas-nov-1",
+      headerId: hLucasNov,
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-2",
+      periodYm: "202611",
+      versionNo: 1,
+      action: "RELEASE",
+      source: "RELEASE",
+      statusAtTime: "RELEASED",
+      actorId: "u-cons-2",
+      actorName: "Lucas Peeters",
+      actorRole: "CONSULTANT",
+      createdAt: "2026-12-01T17:10:00.000Z",
+      totalHours: calcBaseHours(lucasNovSub),
+      weightedHours: calcWeightedHours(lucasNovSub, serviceCodes),
+      fingerprint: computeLinesFingerprint(lucasNovSub),
+      hasLines: true,
+      lines: lucasNovSub,
+      note: "Original consultant submission",
+      runId: null,
+      sourceVersionNo: null
+    },
+    {
+      id: "ver-lucas-nov-2",
+      headerId: hLucasNov,
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-2",
+      periodYm: "202611",
+      versionNo: 2,
+      action: "APPROVER_EDIT",
+      source: "APPROVER_EDIT",
+      statusAtTime: "RELEASED",
+      actorId: "u-lead-1",
+      actorName: "Marc Willems",
+      actorRole: "APPROVER",
+      createdAt: "2026-12-02T11:30:00.000Z",
+      totalHours: calcBaseHours(lucasNovWrk),
+      weightedHours: calcWeightedHours(lucasNovWrk, serviceCodes),
+      fingerprint: computeLinesFingerprint(lucasNovWrk),
+      hasLines: true,
+      lines: lucasNovWrk,
+      note: "Recoded 4h Saturday migration from STD to SAT (1.5x)",
+      runId: null,
+      sourceVersionNo: 1
+    }
+  ];
+
   return {
     tenant,
     orgUnits,
@@ -577,6 +718,8 @@ export function createSeedDataset(): SeedDataset {
     poBudgets,
     headers,
     lines,
+    versions,
+    bulkUploadRuns: [],
     systemParameters,
     auditEvents,
     exportBatches,

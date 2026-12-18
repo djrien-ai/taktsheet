@@ -4,13 +4,11 @@ import {
   generateBulkTimesheetDailyTemplateCsv,
   generateBulkTimesheetMatrixTemplateCsv,
   parseBulkPoPaste,
-  parseBulkTimesheetPaste,
   proposeWorkingDayCutoffs,
   type AdminUnlockCommand,
   type ApprovalWorklistRow,
   type AuditEvent,
   type BootstrapPayload,
-  type BulkTimesheetUploadResult,
   type ExportBatch,
   type ExportBatchLine,
   type PeriodCutoff,
@@ -27,11 +25,15 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Download,
+  Edit3,
   Eye,
   FileSpreadsheet,
   History,
   KeyRound,
+  Lock,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   ShieldCheck,
@@ -40,21 +42,29 @@ import {
   X
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BulkUploadWizardModal } from "../components/BulkUploadWizardModal";
+import { InfoPopover } from "../components/InfoPopover";
 import { InspectionModal } from "../components/InspectionModal";
 import {
   formatCorrectionBadge,
   formatCorrectionShort,
+  formatLocalDateTime,
   formatPeriodLabel,
+  formatShortPeriod,
+  HoursWithPrecision,
   StatusBadge
 } from "../components/StatusBadge";
+import { VersionHistoryModal } from "../components/VersionHistoryModal";
+import type { NavRoute } from "../App";
 
-export type AdminSection = "PO_BUDGETS" | "EXPORTS" | "CUTOFFS" | "UNLOCK" | "PARAMS";
+export type AdminSection = "UNLOCK" | "PO_BUDGETS" | "EXPORTS" | "CUTOFFS" | "PARAMS" | "SAFETY_NET";
 
 interface Props {
   adapter: StorageAdapter;
   bootstrap: BootstrapPayload;
   actorId: string;
   section: AdminSection;
+  onNavigateSection?: (sec: NavRoute) => void;
   onRefreshBootstrap: () => Promise<void>;
   onToast: (msg: string, tone?: "success" | "error" | "info") => void;
 }
@@ -81,31 +91,44 @@ EXT-1006\t144,00\tPO-2026-106\tL1
 EXT-1001\t199,00\tPO-2026-101\tL1
 EXT-9999\t120,00\tPO-UNKNOWN\tL1`;
 
-export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBootstrap, onToast }: Props) {
+function downloadCsvFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function AdminView({
+  adapter,
+  bootstrap,
+  actorId,
+  section,
+  onNavigateSection,
+  onRefreshBootstrap,
+  onToast
+}: Props) {
   const [busy, setBusy] = useState(false);
 
   const [cutoffs, setCutoffs] = useState<PeriodCutoff[]>(bootstrap.periodCutoffs);
-
-  const availablePeriods = useMemo(() => {
-    const sorted = [...cutoffs].sort((a, b) => b.periodYm.localeCompare(a.periodYm));
-    return sorted.length > 0 ? sorted : [];
-  }, [cutoffs]);
-
+  const availablePeriods = useMemo(
+    () => [...cutoffs].sort((a, b) => b.periodYm.localeCompare(a.periodYm)),
+    [cutoffs]
+  );
   const defaultOpenPeriod = useMemo(() => {
     const latestOpen = availablePeriods.find((c) => c.isOpen);
     return latestOpen?.periodYm ?? availablePeriods[0]?.periodYm ?? "202612";
   }, [availablePeriods]);
 
-  const [cutoffPeriod, setCutoffPeriod] = useState("202612");
-  const [consultantCutoff, setConsultantCutoff] = useState("2027-01-15");
-  const [approverCutoff, setApproverCutoff] = useState("2027-01-20");
-  const [cutoffOpen, setCutoffOpen] = useState(true);
-  const [initYear, setInitYear] = useState(2027);
-
+  // PO Budgets state (full-width table + Add/Edit Modal + Bulk Paste Modal)
   const [poPeriod, setPoPeriod] = useState(defaultOpenPeriod);
   const [poRows, setPoRows] = useState<PoBudgetRow[]>([]);
-  const [bulkOpen, setBulkOpen] = useState(false);
-  const [bulkText, setBulkText] = useState("");
+  const [poSearch, setPoSearch] = useState("");
+  const [poModalOpen, setPoModalOpen] = useState(false);
+  const [bulkPoOpen, setBulkPoOpen] = useState(false);
+  const [bulkPoText, setBulkPoText] = useState("");
   const [singleUserId, setSingleUserId] = useState(
     () => bootstrap.users.find((u) => u.active)?.id ?? bootstrap.users[0]?.id ?? ""
   );
@@ -115,7 +138,17 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
   const [singlePoError, setSinglePoError] = useState<string | null>(null);
   const poHoursInputRef = useRef<HTMLInputElement>(null);
 
-  // Feature 7: Live Consultant Timesheets Table in UNLOCK section
+  // Period Cutoffs state (full-width table + year filter + Add/Edit Modal)
+  const [cutoffYearFilter, setCutoffYearFilter] = useState<string>("ALL");
+  const [cutoffSearch, setCutoffSearch] = useState("");
+  const [cutoffModalOpen, setCutoffModalOpen] = useState(false);
+  const [cutoffPeriod, setCutoffPeriod] = useState("202612");
+  const [consultantCutoff, setConsultantCutoff] = useState("2027-01-15");
+  const [approverCutoff, setApproverCutoff] = useState("2027-01-20");
+  const [cutoffOpen, setCutoffOpen] = useState(true);
+  const [initYear, setInitYear] = useState(2027);
+
+  // Timesheets Status Administration (UNLOCK)
   const [unlockPeriod, setUnlockPeriod] = useState(() => {
     const nov = bootstrap.periodCutoffs.find((c) => c.periodYm === "202611");
     return nov ? "202611" : defaultOpenPeriod;
@@ -131,14 +164,10 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
   } | null>(null);
   const [actionReason, setActionReason] = useState("");
   const [inspectDetail, setInspectDetail] = useState<TimesheetDetail | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<{ userId: string; periodYm: string } | null>(null);
+  const [bulkWizardOpen, setBulkWizardOpen] = useState(false);
 
-  // Feature 6: Bulk Timesheet CSV / Excel Upload Modal
-  const [tsBulkOpen, setTsBulkOpen] = useState(false);
-  const [tsBulkText, setTsBulkText] = useState("");
-  const [tsBulkAction, setTsBulkAction] = useState<"SAVE_DRAFT" | "SAVE_AND_RELEASE">("SAVE_DRAFT");
-  const [tsBulkSkipLocked, setTsBulkSkipLocked] = useState(true);
-  const [tsBulkResult, setTsBulkResult] = useState<BulkTimesheetUploadResult | null>(null);
-
+  // Exports
   const [exportPeriod, setExportPeriod] = useState(() => {
     const nov = bootstrap.periodCutoffs.find((c) => c.periodYm === "202611");
     return nov ? "202611" : defaultOpenPeriod;
@@ -146,8 +175,17 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
   const [deltaPreview, setDeltaPreview] = useState<ExportBatchLine[]>([]);
   const [batches, setBatches] = useState<ExportBatch[]>([]);
 
+  // Settings & Governance Rules (dirty tracking!)
   const [params, setParams] = useState<SystemParameters>(bootstrap.systemParameters);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+
+  // Safety Net state
+  const [replayUserId, setReplayUserId] = useState("u-cons-2");
+  const [replayPeriod, setReplayPeriod] = useState("202611");
+  const [replayReason, setReplayReason] = useState("");
+  const [replayPreview, setReplayPreview] = useState<TimesheetDetail | null>(null);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   const loadUnlockRows = useCallback(async () => {
     try {
@@ -196,20 +234,60 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
   }, [bootstrap.systemParameters]);
 
   useEffect(() => {
-    if (!bulkOpen && !pendingAction && !tsBulkOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (pendingAction) setPendingAction(null);
-        else if (tsBulkOpen) setTsBulkOpen(false);
-        else if (bulkOpen) setBulkOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [bulkOpen, pendingAction, tsBulkOpen]);
+    if (section !== "SAFETY_NET" || !replayUserId || !replayPeriod) return;
+    adapter
+      .getTimesheet(DEFAULT_TENANT_ID, replayUserId, replayPeriod)
+      .then(setReplayPreview)
+      .catch(() => setReplayPreview(null));
+  }, [adapter, replayPeriod, replayUserId, section]);
 
-  const bulkPreview = useMemo(() => {
+  const paramsDirty = useMemo(
+    () =>
+      JSON.stringify({ ...params, updatedAt: "", updatedBy: "" }) !==
+      JSON.stringify({ ...bootstrap.systemParameters, updatedAt: "", updatedBy: "" }),
+    [bootstrap.systemParameters, params]
+  );
+
+  // Admin top KPI summary
+  const adminKpis = useMemo(() => {
+    const lowPoCount = poRows.filter((r) => r.remainingHours < bootstrap.systemParameters.lowPoWarnHours).length;
+    const openPeriodsCount = cutoffs.filter((c) => c.isOpen).length;
+    const activeCut = cutoffs.find((c) => c.periodYm === defaultOpenPeriod) ?? cutoffs[0];
+    return {
+      poBudgetCount: poRows.length,
+      lowPoCount,
+      pendingExportCount: deltaPreview.length,
+      openPeriodsCount,
+      totalPeriodsCount: cutoffs.length,
+      activeDeadline: activeCut?.consultantCutoff ?? "-"
+    };
+  }, [bootstrap.systemParameters.lowPoWarnHours, cutoffs, defaultOpenPeriod, deltaPreview.length, poRows]);
+
+  const filteredPoRows = useMemo(() => {
+    if (!poSearch.trim()) return poRows;
+    const q = poSearch.trim().toLowerCase();
+    return poRows.filter((r) =>
+      `${r.employeeName} ${r.externalEmpId} ${r.orgUnitName} ${r.poNumber} ${r.poItem}`.toLowerCase().includes(q)
+    );
+  }, [poRows, poSearch]);
+
+  const cutoffYears = useMemo(() => {
+    const ys = [...new Set(cutoffs.map((c) => c.periodYm.slice(0, 4)))].sort((a, b) => b.localeCompare(a));
+    return ["ALL", ...ys];
+  }, [cutoffs]);
+
+  const filteredCutoffs = useMemo(() => {
+    return cutoffs.filter((c) => {
+      if (cutoffYearFilter !== "ALL" && !c.periodYm.startsWith(cutoffYearFilter)) return false;
+      if (cutoffSearch.trim()) {
+        const q = cutoffSearch.trim().toLowerCase();
+        if (!`${c.periodYm} ${formatPeriodLabel(c.periodYm)} ${c.consultantCutoff}`.toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+  }, [cutoffSearch, cutoffYearFilter, cutoffs]);
+
+  const bulkPoPreview = useMemo(() => {
     const existingAsBudgets = poRows.map((r) => ({
       id: `po-${r.userId}-${r.periodYm}`,
       tenantId: DEFAULT_TENANT_ID,
@@ -221,8 +299,8 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
       updatedBy: actorId,
       updatedAt: ""
     }));
-    return parseBulkPoPaste(bulkText, bootstrap.users, existingAsBudgets);
-  }, [actorId, bootstrap.users, bulkText, poRows]);
+    return parseBulkPoPaste(bulkPoText, bootstrap.users, existingAsBudgets);
+  }, [actorId, bootstrap.users, bulkPoText, poRows]);
 
   const handleSaveCutoff = async () => {
     setBusy(true);
@@ -231,10 +309,24 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
         { id: `cut-${cutoffPeriod}`, tenantId: DEFAULT_TENANT_ID, periodYm: cutoffPeriod, consultantCutoff, approverCutoff, isOpen: cutoffOpen },
         actorId
       );
+      setCutoffModalOpen(false);
       await Promise.all([loadData(), onRefreshBootstrap()]);
-      onToast(`Saved cutoff for ${formatPeriodLabel(cutoffPeriod)}.`, "success");
+      onToast(`Saved deadline settings for ${formatPeriodLabel(cutoffPeriod)}.`, "success");
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Failed to save cutoff", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickToggleCutoff = async (c: PeriodCutoff) => {
+    setBusy(true);
+    try {
+      await adapter.upsertPeriodCutoff({ ...c, isOpen: !c.isOpen }, actorId);
+      await Promise.all([loadData(), onRefreshBootstrap()]);
+      onToast(`${formatPeriodLabel(c.periodYm)} is now ${!c.isOpen ? "Open" : "Closed"}.`, "success");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Failed to toggle period lock", "error");
     } finally {
       setBusy(false);
     }
@@ -253,23 +345,6 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
     }
   };
 
-  const handleCommitBulkPo = async () => {
-    const validRows = bulkPreview.rows.filter((r) => r.status === "NEW" || r.status === "UPDATE");
-    if (validRows.length === 0) return;
-    setBusy(true);
-    try {
-      const res = await adapter.bulkUpsertPoBudgets(DEFAULT_TENANT_ID, poPeriod, validRows, actorId);
-      setBulkOpen(false);
-      setBulkText("");
-      await loadData();
-      onToast(`Bulk PO import committed: ${res.inserted} new, ${res.updated} updated.`, "success");
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : "Bulk import failed", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleSaveSinglePo = async () => {
     setSinglePoError(null);
     if (!singleUserId) {
@@ -281,21 +356,13 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
       return;
     }
     const rawHours = singleHours.trim();
-    if (poHoursInputRef.current?.validity.badInput) {
+    if (poHoursInputRef.current?.validity.badInput || !rawHours) {
       setSinglePoError("Allocated hours must be a valid number.");
-      return;
-    }
-    if (!rawHours) {
-      setSinglePoError("Allocated hours is required.");
       return;
     }
     const hours = Number(rawHours.replace(",", "."));
-    if (!Number.isFinite(hours)) {
-      setSinglePoError("Allocated hours must be a valid number.");
-      return;
-    }
-    if (hours < 0) {
-      setSinglePoError("Allocated hours cannot be negative. Enter 0 or greater.");
+    if (!Number.isFinite(hours) || hours < 0) {
+      setSinglePoError("Allocated hours must be 0 or greater.");
       return;
     }
     setBusy(true);
@@ -309,8 +376,8 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
         singlePoItem.trim() || "L1",
         actorId
       );
+      setPoModalOpen(false);
       await loadData();
-      setSinglePoError(null);
       onToast("PO budget saved.", "success");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save PO allocation.";
@@ -321,59 +388,18 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
     }
   };
 
-  const tsBulkPreview = useMemo(
-    () => parseBulkTimesheetPaste(tsBulkText, bootstrap.users, bootstrap.costObjects, bootstrap.serviceCodes),
-    [bootstrap.costObjects, bootstrap.serviceCodes, bootstrap.users, tsBulkText]
-  );
-
-  const downloadCsvFile = (filename: string, content: string) => {
-    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleBulkTsFileUpload = (file: File | undefined) => {
-    if (!file) return;
-    if (/\.(xlsx|xls|ods)$/i.test(file.name)) {
-      onToast("Binary Excel files (.xlsx/.xls) cannot be read directly. Save as CSV (UTF-8) in Excel or copy-paste cells below.", "error");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setTsBulkText(String(reader.result ?? ""));
-      setTsBulkResult(null);
-    };
-    reader.readAsText(file, "utf-8");
-  };
-
-  const handleCommitBulkTimesheets = async () => {
-    const validGroups = tsBulkPreview.groups.filter((g) => g.valid);
-    if (validGroups.length === 0) return;
+  const handleCommitBulkPo = async () => {
+    const validRows = bulkPoPreview.rows.filter((r) => r.status === "NEW" || r.status === "UPDATE");
+    if (validRows.length === 0) return;
     setBusy(true);
     try {
-      const res = await adapter.bulkUploadTimesheets({
-        tenantId: DEFAULT_TENANT_ID,
-        actorId,
-        targetAction: tsBulkAction,
-        skipLockedMonths: tsBulkSkipLocked,
-        items: validGroups.map((g) => ({
-          userId: g.userId,
-          periodYm: g.periodYm,
-          lines: g.lines
-        }))
-      });
-      setTsBulkResult(res);
-      await Promise.all([loadData(), loadUnlockRows()]);
-      onToast(
-        `Bulk upload committed: ${res.importedCount} imported${res.skippedCount > 0 ? `, ${res.skippedCount} skipped (locked)` : ""}.`,
-        "success"
-      );
+      const res = await adapter.bulkUpsertPoBudgets(DEFAULT_TENANT_ID, poPeriod, validRows, actorId);
+      setBulkPoOpen(false);
+      setBulkPoText("");
+      await loadData();
+      onToast(`Bulk PO import committed: ${res.inserted} new, ${res.updated} updated.`, "success");
     } catch (e) {
-      onToast(e instanceof Error ? e.message : "Bulk timesheet upload failed", "error");
+      onToast(e instanceof Error ? e.message : "Bulk PO import failed", "error");
     } finally {
       setBusy(false);
     }
@@ -398,9 +424,65 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
       });
       setPendingAction(null);
       await Promise.all([loadData(), loadUnlockRows()]);
-      onToast(`Executed ${pendingAction.action} for ${pendingAction.row.employeeName} with audit record.`, "success");
+      onToast(`Executed ${pendingAction.action} for ${pendingAction.row.employeeName}.`, "success");
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Action failed", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExecuteSafetyNetReplay = async () => {
+    if (!replayUserId || !replayPeriod || !replayReason.trim()) {
+      onToast("Select consultant, period, and provide a mandatory reason.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const updated = await adapter.adminUnlock({
+        tenantId: DEFAULT_TENANT_ID,
+        userId: replayUserId,
+        periodYm: replayPeriod,
+        action: "REPLAY_SNAPSHOT",
+        actorId,
+        actorRole: "ADMIN",
+        reason: replayReason.trim()
+      });
+      setReplayPreview(updated);
+      setReplayReason("");
+      await Promise.all([loadData(), loadUnlockRows()]);
+      onToast("Rebuilt working hours from the original submitted snapshot (previous version backed up in History).", "success");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Safety net rebuild failed.", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExecuteExport = async () => {
+    if (deltaPreview.length === 0) return;
+    setBusy(true);
+    try {
+      const batch = await adapter.executeAccountingExport(DEFAULT_TENANT_ID, exportPeriod, actorId);
+      const csv = exportLinesToCsv(batch.lines);
+      downloadCsvFile(`${batch.id}.csv`, csv);
+      await loadData();
+      onToast(`Committed ${batch.id} (${batch.lineCount} lines) & downloaded CSV.`, "success");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Export failed", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveParams = async () => {
+    setBusy(true);
+    try {
+      await adapter.saveSystemParameters(DEFAULT_TENANT_ID, params, actorId);
+      await Promise.all([loadData(), onRefreshBootstrap()]);
+      onToast("Application settings saved. Changes apply immediately.", "success");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Save failed", "error");
     } finally {
       setBusy(false);
     }
@@ -415,603 +497,173 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
     }
   };
 
-  const handleExecuteExport = async () => {
-    if (deltaPreview.length === 0) return;
-    setBusy(true);
-    try {
-      const batch = await adapter.executeAccountingExport(DEFAULT_TENANT_ID, exportPeriod, actorId);
-      const csv = exportLinesToCsv(batch.lines);
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${batch.id}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-      await loadData();
-      onToast(`Committed ${batch.id} (${batch.lineCount} ${batch.lineCount === 1 ? "line" : "lines"}) & downloaded CSV.`, "success");
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : "Export failed", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveParams = async () => {
-    setBusy(true);
-    try {
-      await adapter.saveSystemParameters(DEFAULT_TENANT_ID, params, actorId);
-      await Promise.all([loadData(), onRefreshBootstrap()]);
-      onToast("Runtime governance parameters saved live.", "success");
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : "Save failed", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <div className="space-y-5">
-      {/* SECTION: PO BUDGETS */}
-      {section === "PO_BUDGETS" && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Purchase Order Budgets</h1>
-              <p className="text-xs text-slate-500">
-                Maintain monthly weighted PO allocations per consultant or paste hundreds of rows directly from Excel.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1.5">
-                <label htmlFor="po-period-select" className="text-xs font-medium text-slate-600">
-                  Period
-                </label>
-                <select
-                  id="po-period-select"
-                  value={poPeriod}
-                  onChange={(e) => {
-                    setPoPeriod(e.target.value);
-                    setSinglePoError(null);
-                  }}
-                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold shadow-2xs"
-                >
-                  {availablePeriods.length > 0 ? (
-                    availablePeriods.map((c) => (
-                      <option key={c.periodYm} value={c.periodYm}>
-                        {formatPeriodLabel(c.periodYm)} ({c.periodYm})
-                      </option>
-                    ))
-                  ) : (
-                    <option value={poPeriod}>{formatPeriodLabel(poPeriod)}</option>
-                  )}
-                </select>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBulkOpen(true)}
-                className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs"
-              >
-                <ClipboardPaste className="h-3.5 w-3.5" /> Bulk Paste from Excel
-              </button>
-            </div>
+    <div className="space-y-4 pb-16">
+      {/* TRACE-STYLE CLICKABLE 5-CARD ADMIN KPI STRIP */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+        <button
+          type="button"
+          onClick={() => onNavigateSection?.("PO_BUDGETS")}
+          className="trc-kpi trc-kpi-clickable text-left"
+          title="Go to PO budgets"
+        >
+          <div className="trc-kpi-label">PO budgets ({formatShortPeriod(poPeriod)})</div>
+          <div className="tabular-nums mt-1 text-xl font-bold text-brand">
+            {adminKpis.poBudgetCount} <span className="text-xs font-normal text-slate-500">POs</span>
           </div>
+        </button>
 
-          <div className="grid gap-5 lg:grid-cols-12">
-            <form
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSaveSinglePo();
-              }}
-              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4"
+        <button
+          type="button"
+          onClick={() => onNavigateSection?.("PO_BUDGETS")}
+          className="trc-kpi trc-kpi-clickable text-left"
+          title="Go to PO budgets"
+        >
+          <div className="trc-kpi-label">Low PO balance (&lt;{bootstrap.systemParameters.lowPoWarnHours}h)</div>
+          <div className={`tabular-nums mt-1 text-xl font-bold ${adminKpis.lowPoCount > 0 ? "text-[#e9730c]" : "text-[#107e3e]"}`}>
+            {adminKpis.lowPoCount} <span className="text-xs font-normal text-slate-500">alerts</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigateSection?.("EXPORTS")}
+          className="trc-kpi trc-kpi-clickable text-left"
+          title="Go to Month-end close"
+        >
+          <div className="trc-kpi-label">Pending export ({formatShortPeriod(exportPeriod)})</div>
+          <div className="mt-1.5">
+            <span
+              className={`inline-flex rounded px-2 py-0.5 text-xs font-bold text-white ${
+                adminKpis.pendingExportCount > 0 ? "bg-[#0a6ed1]" : "bg-[#107e3e]"
+              }`}
             >
-              <h2 className="text-sm font-semibold text-slate-900">Assign / Update Single PO</h2>
-              <div className="space-y-2.5 text-xs">
-                <div>
-                  <label htmlFor="po-single-consultant" className="block font-medium text-slate-700">
-                    Consultant
-                  </label>
-                  <select
-                    id="po-single-consultant"
-                    value={singleUserId}
-                    onChange={(e) => {
-                      setSingleUserId(e.target.value);
-                      setSinglePoError(null);
-                    }}
-                    className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
-                  >
-                    {bootstrap.users.filter((u) => u.active).map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.fullName} ({u.externalEmpId})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="col-span-2">
-                    <label htmlFor="po-single-ref" className="block font-medium text-slate-700">
-                      PO Reference
-                    </label>
-                    <input
-                      id="po-single-ref"
-                      type="text"
-                      value={singlePoNum}
-                      onChange={(e) => {
-                        setSinglePoNum(e.target.value);
-                        setSinglePoError(null);
-                      }}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="po-single-line" className="block font-medium text-slate-700">
-                      PO Line
-                    </label>
-                    <input
-                      id="po-single-line"
-                      type="text"
-                      value={singlePoItem}
-                      onChange={(e) => {
-                        setSinglePoItem(e.target.value);
-                        setSinglePoError(null);
-                      }}
-                      placeholder="L1"
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-2 font-mono"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="po-single-hours" className="block font-medium text-slate-700">
-                    Allocated Hours
-                  </label>
-                  <input
-                    ref={poHoursInputRef}
-                    id="po-single-hours"
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={singleHours}
-                    aria-invalid={Boolean(singlePoError)}
-                    aria-describedby={singlePoError ? "po-single-error" : undefined}
-                    onChange={(e) => {
-                      setSingleHours(e.target.value);
-                      setSinglePoError(null);
-                    }}
-                    className={`mt-1 w-full rounded-lg border px-3 py-2 text-right font-mono ${
-                      singlePoError
-                        ? "border-rose-400 bg-rose-50/40 text-rose-900 focus:border-rose-500 focus:outline-none"
-                        : "border-slate-200"
-                    }`}
-                  />
-                </div>
-                {singlePoError && (
-                  <div
-                    id="po-single-error"
-                    role="alert"
-                    className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
-                  >
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
-                    <span>{singlePoError}</span>
-                  </div>
-                )}
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="btn-brand mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold"
-                >
-                  <Save className="h-3.5 w-3.5" /> Save PO Allocation
-                </button>
-              </div>
-            </form>
-
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Consultant</th>
-                    <th className="px-4 py-3 font-semibold">PO Reference</th>
-                    <th className="px-4 py-3 text-right font-semibold">Allocated</th>
-                    <th className="px-4 py-3 text-right font-semibold">Weighted</th>
-                    <th className="px-4 py-3 text-right font-semibold">Remaining</th>
-                    <th className="px-4 py-3 font-semibold">Burn</th>
-                    <th className="px-3 py-3 text-right font-semibold">Edit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {poRows.map((r) => (
-                    <tr key={`${r.userId}-${r.periodYm}`} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5">
-                        <div className="font-semibold text-slate-900">{r.employeeName}</div>
-                        <div className="font-mono text-[11px] text-slate-400">{r.externalEmpId} · {r.orgUnitName}</div>
-                      </td>
-                      <td className="font-mono px-4 py-2.5 text-slate-700">{r.poNumber} · {r.poItem}</td>
-                      <td className="tabular-nums px-4 py-2.5 text-right font-semibold">{r.allocatedHours.toFixed(1)} h</td>
-                      <td className="text-brand tabular-nums px-4 py-2.5 text-right font-semibold">{r.consumedWeighted.toFixed(1)} h</td>
-                      <td
-                        className={`tabular-nums px-4 py-2.5 text-right font-bold ${
-                          r.remainingHours < 0
-                            ? "text-rose-600"
-                            : r.remainingHours < bootstrap.systemParameters.lowPoWarnHours
-                              ? "text-amber-600"
-                              : "text-emerald-700"
-                        }`}
-                      >
-                        {r.remainingHours.toFixed(1)} h
-                      </td>
-                      <td className="w-32 px-4 py-2.5">
-                        <div className="flex items-center gap-2">
-                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
-                            <div
-                              className={`h-full rounded-full ${
-                                r.utilizationPct > 100 ? "bg-rose-500" : r.utilizationPct >= 85 ? "bg-amber-500" : "bg-[var(--brand-primary)]"
-                              }`}
-                              style={{ width: `${Math.min(100, r.utilizationPct)}%` }}
-                            />
-                          </div>
-                          <span className="tabular-nums w-9 text-right text-[11px] font-semibold text-slate-600">{r.utilizationPct.toFixed(0)}%</span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSingleUserId(r.userId);
-                            setSinglePoNum(r.poNumber);
-                            setSinglePoItem(r.poItem);
-                            setSingleHours(String(r.allocatedHours));
-                            setSinglePoError(null);
-                          }}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                        >
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              {adminKpis.pendingExportCount > 0
+                ? `${adminKpis.pendingExportCount} pending line(s)`
+                : "Fully reconciled"}
+            </span>
           </div>
-        </>
-      )}
+        </button>
 
-      {/* SECTION: ACCOUNTING NET-DELTA EXPORT */}
-      {section === "EXPORTS" && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Accounting Net-Delta Export</h1>
-              <p className="text-xs text-slate-500">
-                Commits immutable batches and computes exact net deltas (<code>new_approved - previously_exported</code>) to prevent double billing.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <select
-                value={exportPeriod}
-                onChange={(e) => setExportPeriod(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold shadow-2xs"
-              >
-                {availablePeriods.length > 0 ? (
-                  availablePeriods.map((c) => (
-                    <option key={c.periodYm} value={c.periodYm}>
-                      {formatPeriodLabel(c.periodYm)} ({c.periodYm})
-                    </option>
-                  ))
-                ) : (
-                  <option value={exportPeriod}>{formatPeriodLabel(exportPeriod)}</option>
-                )}
-              </select>
-              <button
-                type="button"
-                disabled={busy || deltaPreview.length === 0}
-                onClick={handleExecuteExport}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Commit &amp; Download CSV ({deltaPreview.length} {deltaPreview.length === 1 ? "line" : "lines"})
-              </button>
-            </div>
+        <button
+          type="button"
+          onClick={() => onNavigateSection?.("CUTOFFS")}
+          className="trc-kpi trc-kpi-clickable text-left"
+          title="Go to Period calendar"
+        >
+          <div className="trc-kpi-label">Open periods today</div>
+          <div className="tabular-nums mt-1 text-xl font-bold text-[#107e3e]">
+            {adminKpis.openPeriodsCount}{" "}
+            <span className="text-xs font-normal text-slate-500">/ {adminKpis.totalPeriodsCount}</span>
           </div>
+        </button>
 
-          <div className="grid gap-5 lg:grid-cols-2">
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs">
-              <div className="border-b border-slate-100 bg-slate-50/70 px-4 py-3 text-xs font-semibold text-slate-800">
-                Pending Net-Delta Posting Lines ({formatPeriodLabel(exportPeriod)})
-              </div>
-              {deltaPreview.length === 0 ? (
-                <div className="p-10 text-center text-xs text-slate-500">
-                  Fully reconciled. Approve additional timesheets or unlock &amp; edit an exported month to see adjustment/reversal lines appear here.
-                </div>
-              ) : (
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                    <tr>
-                      <th className="px-4 py-2.5">Consultant</th>
-                      <th className="px-3 py-2.5">Object / Tariff</th>
-                      <th className="px-3 py-2.5">Posting</th>
-                      <th className="px-4 py-2.5 text-right">Delta h</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {deltaPreview.map((l, idx) => (
-                      <tr key={idx}>
-                        <td className="px-4 py-2.5 font-medium text-slate-900">
-                          {l.employeeName} <span className="font-mono text-slate-400">({l.externalEmpId})</span>
-                        </td>
-                        <td className="font-mono px-3 py-2.5 text-slate-600">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span>{l.costObjectCode} · {l.serviceCode}</span>
-                            {l.correctionPeriod && (
-                              <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-800">
-                                {formatCorrectionBadge(l.correctionPeriod)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              l.lineType === "REVERSAL" ? "bg-rose-100 text-rose-700" : l.lineType === "ADJUSTMENT" ? "bg-amber-100 text-amber-800" : "bg-emerald-50 text-emerald-700"
-                            }`}
-                          >
-                            {l.lineType}
-                          </span>
-                        </td>
-                        <td className="tabular-nums px-4 py-2.5 text-right font-bold">{l.hours > 0 ? `+${l.hours.toFixed(2)}` : l.hours.toFixed(2)} h</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+        <button
+          type="button"
+          onClick={() => onNavigateSection?.("CUTOFFS")}
+          className="trc-kpi trc-kpi-clickable text-left"
+          title="Go to Period calendar"
+        >
+          <div className="trc-kpi-label">Consultant deadline ({formatShortPeriod(defaultOpenPeriod)})</div>
+          <div className="mt-1.5 font-mono text-[14px] font-semibold text-slate-900">{adminKpis.activeDeadline}</div>
+        </button>
+      </div>
 
-            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-              <div className="border-b border-slate-100 bg-slate-50/70 px-4 py-3 text-xs font-semibold text-slate-800">
-                Committed Immutable Batches
-              </div>
-              <div className="divide-y divide-slate-100">
-                {batches.map((b) => (
-                  <div key={b.id} className="flex items-center justify-between px-4 py-3 text-xs">
-                    <div>
-                      <div className="font-mono font-bold text-slate-900">{b.id}</div>
-                      <div className="text-slate-500">
-                        {b.exportedAt.slice(0, 16).replace("T", " ")} · {b.exportedBy}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="tabular-nums font-bold text-slate-900">{b.totalHoursDelta.toFixed(2)} h</div>
-                      <div className="text-[11px] text-slate-500">{b.lineCount} {b.lineCount === 1 ? "line" : "lines"}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* SECTION: PERIOD DEADLINES */}
-      {section === "CUTOFFS" && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Period Deadlines &amp; Working-Day Cutoffs</h1>
-              <p className="text-xs text-slate-500">
-                Generate full 12-month calendars automatically using the {bootstrap.tenant.holidayCountry} public holiday schedule.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                value={initYear}
-                onChange={(e) => setInitYear(Number(e.target.value))}
-                className="w-20 rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs shadow-2xs"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleInitYear}
-                className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs"
-              >
-                <CalendarPlus className="h-3.5 w-3.5" /> Initialize 12 Months
-              </button>
-            </div>
-          </div>
-
-          <div className="grid gap-5 lg:grid-cols-12">
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-4">
-              <h2 className="text-sm font-semibold text-slate-900">Edit Single Period</h2>
-              <div className="space-y-2.5 text-xs">
-                <div>
-                  <label className="font-medium text-slate-600">Period (YYYYMM)</label>
-                  <input value={cutoffPeriod} onChange={(e) => setCutoffPeriod(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono" />
-                </div>
-                <div>
-                  <label className="font-medium text-slate-600">Consultant Cutoff</label>
-                  <input type="date" value={consultantCutoff} onChange={(e) => setConsultantCutoff(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-                </div>
-                <div>
-                  <label className="font-medium text-slate-600">Approver Cutoff</label>
-                  <input type="date" value={approverCutoff} onChange={(e) => setApproverCutoff(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
-                </div>
-                <label className="flex items-center gap-2 pt-1 font-medium text-slate-700">
-                  <input type="checkbox" checked={cutoffOpen} onChange={(e) => setCutoffOpen(e.target.checked)} />
-                  Period Open for Submissions
-                </label>
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = proposeWorkingDayCutoffs(cutoffPeriod, bootstrap.tenant.holidayCountry);
-                      setConsultantCutoff(p.consultantCutoff);
-                      setApproverCutoff(p.approverCutoff);
-                    }}
-                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium hover:bg-slate-50"
-                  >
-                    Auto-Propose
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleSaveCutoff}
-                    className="btn-brand flex-1 rounded-xl px-3 py-2 text-xs font-semibold"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Period</th>
-                    <th className="px-4 py-3 font-semibold">Consultant Cutoff</th>
-                    <th className="px-4 py-3 font-semibold">Approver Cutoff</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                    <th className="px-4 py-3 text-right font-semibold">Edit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {cutoffs.map((c) => (
-                    <tr key={c.periodYm} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-semibold text-slate-900">
-                        {formatPeriodLabel(c.periodYm)} <span className="font-mono text-slate-400">({c.periodYm})</span>
-                      </td>
-                      <td className="font-mono px-4 py-2.5 text-slate-700">{c.consultantCutoff}</td>
-                      <td className="font-mono px-4 py-2.5 text-slate-700">{c.approverCutoff}</td>
-                      <td className="px-4 py-2.5">
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${c.isOpen ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-                          {c.isOpen ? "Open" : "Closed"}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCutoffPeriod(c.periodYm);
-                            setConsultantCutoff(c.consultantCutoff);
-                            setApproverCutoff(c.approverCutoff);
-                            setCutoffOpen(c.isOpen);
-                          }}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100"
-                        >
-                          Edit
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* SECTION: UNLOCK, SNAPSHOT REPLAY & BULK TIMESHEET OPERATIONS (Features 6 & 7) */}
+      {/* SECTION 1: TIMESHEETS STATUS ADMINISTRATION (UNLOCK) */}
       {section === "UNLOCK" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Timesheet Operations, Reopen &amp; Bulk Upload</h1>
-              <p className="text-xs text-slate-500">
-                Inspect consultant timesheets, execute audited reopen/replay overrides, or bulk upload CSV/Excel hours across periods.
-              </p>
-            </div>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              Unapprove or reopen a timesheet on its row, inspect Version History, or launch the 4-step Bulk Upload wizard.
+            </span>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => downloadCsvFile("taktsheet-daily-template.csv", generateBulkTimesheetDailyTemplateCsv())}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
-                title="Download Excel-friendly UTF-8 CSV Daily Template"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Download className="h-3.5 w-3.5" /> Daily CSV Template
+                <Download className="h-3.5 w-3.5" /> Daily CSV
               </button>
               <button
                 type="button"
                 onClick={() => downloadCsvFile("taktsheet-matrix-template.csv", generateBulkTimesheetMatrixTemplateCsv())}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50"
-                title="Download Excel-friendly UTF-8 CSV Monthly Matrix Template (D01..D31)"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" /> Matrix CSV Template
+                <FileSpreadsheet className="h-3.5 w-3.5" /> Matrix CSV
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setTsBulkResult(null);
-                  setTsBulkOpen(true);
-                }}
-                className="btn-brand inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold shadow-xs"
+                onClick={() => onNavigateSection?.("BULK_UPLOAD")}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Upload className="h-3.5 w-3.5" /> Bulk Upload Timesheets (CSV / Excel)
+                <History className="h-3.5 w-3.5" /> Upload runs &amp; Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkWizardOpen(true)}
+                className="btn-brand inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold"
+              >
+                <Upload className="h-3.5 w-3.5" /> Bulk Upload Timesheets (CSV)
               </button>
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+          <div className="trc-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
               <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[14px] font-semibold text-slate-900">
+                  Consultant timesheets ({formatShortPeriod(unlockPeriod)})
+                </span>
                 <select
+                  aria-label="Timesheet administration period"
                   value={unlockPeriod}
                   onChange={(e) => setUnlockPeriod(e.target.value)}
-                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800"
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
                 >
-                  {availablePeriods.length > 0 ? (
-                    availablePeriods.map((c) => (
-                      <option key={c.periodYm} value={c.periodYm}>
-                        {formatPeriodLabel(c.periodYm)} ({c.periodYm}){c.isOpen ? " - Open" : " - Closed"}
-                      </option>
-                    ))
-                  ) : (
-                    <option value={unlockPeriod}>{formatPeriodLabel(unlockPeriod)}</option>
-                  )}
+                  {availablePeriods.map((c) => (
+                    <option key={c.periodYm} value={c.periodYm}>
+                      {formatPeriodLabel(c.periodYm)} ({c.periodYm}){c.isOpen ? "" : " - Closed"}
+                    </option>
+                  ))}
                 </select>
-
-                <div className="flex flex-wrap rounded-xl bg-slate-100 p-0.5 text-xs font-semibold">
-                  {(["ALL", "APPROVED", "RELEASED", "CORRECTION_REQ", "REOPENED", "DRAFT"] as const).map((st) => (
+                <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-xs font-semibold">
+                  {(["ALL", "APPROVED", "RELEASED", "CORRECTION_REQ", "DRAFT"] as const).map((st) => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => setUnlockStatusFilter(st)}
-                      className={`rounded-lg px-2.5 py-1 transition ${
-                        unlockStatusFilter === st ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
+                      className={`rounded px-2.5 py-0.5 transition ${
+                        unlockStatusFilter === st ? "btn-brand" : "text-slate-600 hover:text-slate-900"
                       }`}
                     >
-                      {st === "ALL"
-                        ? "All"
-                        : st === "CORRECTION_REQ"
-                          ? "Corr. Req"
-                          : st.charAt(0) + st.slice(1).toLowerCase()}
+                      {st === "ALL" ? "All" : st === "CORRECTION_REQ" ? "Corr. Req" : st.charAt(0) + st.slice(1).toLowerCase()}
                     </button>
                   ))}
                 </div>
               </div>
-
               <div className="relative">
                 <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
                   value={unlockSearch}
                   onChange={(e) => setUnlockSearch(e.target.value)}
-                  placeholder="Search consultant, ID or team..."
-                  className="w-56 rounded-xl border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs focus:border-slate-400 focus:outline-none"
+                  placeholder="Search name, ID or team..."
+                  className="w-56 rounded-md border border-slate-300 bg-white py-1 pr-3 pl-8 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
                 />
               </div>
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50/70 text-slate-500">
+              <table className="w-full text-left text-[12.5px]">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
                     <th className="px-4 py-2.5 font-semibold">Consultant</th>
                     <th className="px-3 py-2.5 font-semibold">Team</th>
                     <th className="px-3 py-2.5 font-semibold">Status</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">Base h</th>
-                    <th className="px-3 py-2.5 text-right font-semibold">Weighted h</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Hours</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Weighted PO</th>
                     <th className="px-3 py-2.5 text-right font-semibold">PO Remaining</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">Audited Actions</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">Admin Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1027,47 +679,56 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                       const lowPo = r.poRemaining !== null && r.poRemaining < bootstrap.systemParameters.lowPoWarnHours;
                       return (
                         <tr key={r.headerId} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-2.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="font-semibold text-slate-900">{r.employeeName}</span>
                               {r.correctionPeriods?.map((cp) => (
                                 <span
                                   key={cp}
-                                  className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"
+                                  className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.2 text-[10px] font-semibold text-sky-900"
                                 >
                                   {formatCorrectionShort(cp)}
                                 </span>
                               ))}
                             </div>
-                            <div className="font-mono text-[11px] text-slate-400">{r.externalEmpId}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{r.externalEmpId}</div>
                           </td>
-                          <td className="px-3 py-3 text-slate-600">{r.orgUnitName}</td>
-                          <td className="px-3 py-3">
-                            <StatusBadge status={r.status} editedByApprover={r.editedByApprover} />
+                          <td className="px-3 py-2.5 text-slate-600">{r.orgUnitName}</td>
+                          <td className="px-3 py-2.5">
+                            <StatusBadge status={r.status} editedByApprover={r.editedByApprover} inverted />
                           </td>
-                          <td className="tabular-nums px-3 py-3 text-right font-semibold text-slate-800">{r.baseHours.toFixed(2)}</td>
-                          <td className="text-brand tabular-nums px-3 py-3 text-right font-semibold">{r.weightedHours.toFixed(2)}</td>
-                          <td className="tabular-nums px-3 py-3 text-right">
+                          <td className="px-3 py-2.5 text-right font-semibold text-slate-900">
+                            <HoursWithPrecision hours={r.baseHours} />
+                          </td>
+                          <td className="text-brand px-3 py-2.5 text-right font-semibold">
+                            <HoursWithPrecision hours={r.weightedHours} />
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right">
                             {r.poRemaining !== null ? (
                               <span
-                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                  exceeded ? "bg-rose-100 text-rose-700" : lowPo ? "bg-amber-100 text-amber-800" : "bg-emerald-50 text-emerald-700"
+                                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold ${
+                                  exceeded ? "bg-rose-100 text-rose-800" : lowPo ? "bg-amber-100 text-amber-900" : "bg-emerald-50 text-emerald-800"
                                 }`}
                               >
-                                {(exceeded || lowPo) && <AlertTriangle className="h-3 w-3" />}
-                                {r.poRemaining.toFixed(1)} h
+                                <HoursWithPrecision hours={r.poRemaining} />
                               </span>
                             ) : (
                               <span className="text-slate-400">-</span>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="inline-flex flex-wrap items-center justify-end gap-1">
+                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => openAdminInspect(r)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                                title="Inspect 31-day matrix & print External-Safe / Internal PDF"
+                                onClick={() => setHistoryTarget({ userId: r.userId, periodYm: r.periodYm })}
+                                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <History className="h-3 w-3" /> History
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void openAdminInspect(r)}
+                                className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                               >
                                 <Eye className="h-3 w-3" /> Inspect
                               </button>
@@ -1079,49 +740,51 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                                     setActionReason("");
                                     setPendingAction({ row: r, action: "UNAPPROVE" });
                                   }}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100"
                                 >
                                   <Unlock className="h-3 w-3" /> Unapprove
                                 </button>
                               )}
                               {(r.status === "RELEASED" || r.status === "CORRECTION_REQ") && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setActionReason("");
-                                    setPendingAction({ row: r, action: "UNRELEASE" });
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
-                                >
-                                  <KeyRound className="h-3 w-3" /> Unrelease
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      setActionReason("");
+                                      setPendingAction({ row: r, action: "UNRELEASE" });
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                                  >
+                                    <KeyRound className="h-3 w-3" /> Reopen to Draft
+                                  </button>
+                                  <span className="inline-flex items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={busy || !bootstrap.systemParameters.allowAdminSuperApprove}
+                                      onClick={() => {
+                                        setActionReason("");
+                                        setPendingAction({ row: r, action: "FORCE_APPROVE" });
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500"
+                                    >
+                                      <ShieldCheck className="h-3 w-3" />
+                                      {bootstrap.systemParameters.allowAdminSuperApprove
+                                        ? "Force Approve"
+                                        : "Force Approve (disabled in Settings)"}
+                                    </button>
+                                    {!bootstrap.systemParameters.allowAdminSuperApprove && (
+                                      <InfoPopover
+                                        title="Force Approve (disabled in Settings)"
+                                        body="Force Approve is disabled. Administrators can enable it on the Settings tab to allow approving a timesheet that exceeds the consultant's PO budget."
+                                        align="right"
+                                      />
+                                    )}
+                                  </span>
+                                </>
                               )}
-                              {r.editedByApprover && (r.status === "RELEASED" || r.status === "CORRECTION_REQ") && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setActionReason("");
-                                    setPendingAction({ row: r, action: "REPLAY_SNAPSHOT" });
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-semibold text-purple-900 hover:bg-purple-100"
-                                >
-                                  <RefreshCw className="h-3 w-3" /> Replay Snapshot
-                                </button>
-                              )}
-                              {bootstrap.systemParameters.allowAdminSuperApprove && r.status !== "APPROVED" && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setActionReason("");
-                                    setPendingAction({ row: r, action: "FORCE_APPROVE" });
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
-                                >
-                                  <ShieldCheck className="h-3 w-3" /> Force Approve
-                                </button>
+                              {(r.status === "DRAFT" || r.status === "REOPENED") && (
+                                <span className="px-1 text-[11px] text-slate-400">Already in Draft</span>
                               )}
                             </div>
                           </td>
@@ -1136,71 +799,602 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
         </div>
       )}
 
-      {/* SECTION: GOVERNANCE RULES & AUDIT LOG */}
-      {section === "PARAMS" && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900">Governance Rules (R1..R9) &amp; Audit Trail</h1>
-              <p className="text-xs text-slate-500">Live runtime validation configuration and immutable compliance event ledger.</p>
+      {/* SECTION 2: FULL-WIDTH PO BUDGETS (NO STATIC SIDE FORM) */}
+      {section === "PO_BUDGETS" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">Click Edit on any row to adjust a PO balance, or paste rows from Excel.</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSingleUserId(bootstrap.users.find((u) => u.active)?.id ?? "");
+                  setSinglePoNum(`PO-${poPeriod.slice(0, 4)}-101`);
+                  setSinglePoItem("L1");
+                  setSingleHours("176");
+                  setSinglePoError(null);
+                  setPoModalOpen(true);
+                }}
+                className="btn-brand inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Consultant PO
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkPoOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" /> Bulk Paste from Excel
+              </button>
             </div>
-            <button type="button" disabled={busy} onClick={handleSaveParams} className="btn-brand inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold shadow-xs">
-              <Save className="h-3.5 w-3.5" /> Save Governance Policy
-            </button>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-2">
-            <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-              <div className="grid gap-3 rounded-xl border border-slate-100 bg-slate-50 p-3.5 text-xs sm:grid-cols-2">
-                <label className="flex items-center justify-between gap-2 font-medium text-slate-700">
-                  <span>Approver Unapprove</span>
-                  <input type="checkbox" checked={params.allowApproverUnapprove} onChange={(e) => setParams({ ...params, allowApproverUnapprove: e.target.checked })} />
-                </label>
-                <label className="flex items-center justify-between gap-2 font-medium text-slate-700">
-                  <span>Admin Force Approve</span>
-                  <input type="checkbox" checked={params.allowAdminSuperApprove} onChange={(e) => setParams({ ...params, allowAdminSuperApprove: e.target.checked })} />
-                </label>
-                <label className="flex items-center justify-between gap-2 font-medium text-slate-700">
-                  <span>Low PO Warn (h)</span>
-                  <input type="number" value={params.lowPoWarnHours} onChange={(e) => setParams({ ...params, lowPoWarnHours: Number(e.target.value) })} className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right font-mono" />
-                </label>
-                <label className="flex items-center justify-between gap-2 font-medium text-slate-700">
-                  <span>Max Daily Hours</span>
-                  <input type="number" value={params.maxDailyHours} onChange={(e) => setParams({ ...params, maxDailyHours: Number(e.target.value) })} className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right font-mono" />
-                </label>
+          <div className="trc-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
+              <div className="flex items-center gap-2.5">
+                <h2 className="text-[14px] font-semibold text-slate-900">
+                  PO budgets and consumption ({formatShortPeriod(poPeriod)})
+                </h2>
+                <select
+                  aria-label="PO budgets period"
+                  value={poPeriod}
+                  onChange={(e) => setPoPeriod(e.target.value)}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+                >
+                  {availablePeriods.map((c) => (
+                    <option key={c.periodYm} value={c.periodYm}>
+                      {formatPeriodLabel(c.periodYm)} ({c.periodYm})
+                    </option>
+                  ))}
+                </select>
               </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={poSearch}
+                  onChange={(e) => setPoSearch(e.target.value)}
+                  placeholder="Search employee, name or PO..."
+                  className="w-56 rounded-md border border-slate-300 bg-white py-1 pr-3 pl-8 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+                />
+              </div>
+            </div>
 
-              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-                {(Object.keys(RULE_LABELS) as RuleCode[]).map((code) => (
-                  <div key={code} className="flex items-center justify-between px-3.5 py-2.5 text-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[12.5px]">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">Consultant</th>
+                    <th className="px-3 py-2.5 font-semibold">Team</th>
+                    <th className="px-3 py-2.5 font-semibold">PO Number / Item</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Budget (h)</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Consumed (h)</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">Remaining</th>
+                    <th className="px-3 py-2.5 font-semibold">Utilization</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredPoRows.map((r) => (
+                    <tr key={`${r.userId}-${r.periodYm}`} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <div className="font-semibold text-slate-900">{r.employeeName}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{r.externalEmpId}</div>
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-600">{r.orgUnitName}</td>
+                      <td className="font-mono px-3 py-2.5 text-slate-800">
+                        {r.poNumber} <span className="text-slate-400">/ {r.poItem}</span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-slate-900">
+                        <HoursWithPrecision hours={r.allocatedHours} />
+                      </td>
+                      <td className="text-brand px-3 py-2.5 text-right font-semibold">
+                        <HoursWithPrecision hours={r.consumedWeighted} />
+                      </td>
+                      <td
+                        className={`px-3 py-2.5 text-right font-bold ${
+                          r.remainingHours < 0
+                            ? "text-[#bb0000]"
+                            : r.remainingHours < bootstrap.systemParameters.lowPoWarnHours
+                              ? "text-[#e9730c]"
+                              : "text-[#107e3e]"
+                        }`}
+                      >
+                        <HoursWithPrecision hours={r.remainingHours} />
+                      </td>
+                      <td className="w-36 px-3 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={`h-full rounded-full ${
+                                r.utilizationPct > 100
+                                  ? "bg-[#bb0000]"
+                                  : r.utilizationPct >= 85
+                                    ? "bg-[#e9730c]"
+                                    : "bg-[var(--brand-primary)]"
+                              }`}
+                              style={{ width: `${Math.min(100, r.utilizationPct)}%` }}
+                            />
+                          </div>
+                          <span className="tabular-nums w-9 text-right text-xs font-semibold text-slate-700">
+                            {r.utilizationPct.toFixed(0)}%
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSingleUserId(r.userId);
+                            setSinglePoNum(r.poNumber);
+                            setSinglePoItem(r.poItem);
+                            setSingleHours(String(r.allocatedHours));
+                            setSinglePoError(null);
+                            setPoModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Edit3 className="h-3 w-3" /> Edit
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 3: MONTH-END CLOSE (NET-DELTA ACCOUNTING EXPORT) */}
+      {section === "EXPORTS" && (
+        <div className="space-y-4">
+          <div className="trc-form-card flex flex-wrap items-center justify-between gap-4 p-4">
+            <div>
+              <h2 className="text-[15px] font-semibold text-slate-900">
+                Make approved hours available for the finance export
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Commits an immutable net-delta batch (<code>new_approved - previously_exported</code>) so unlocked &amp; re-approved months never double-bill.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Export accounting period"
+                value={exportPeriod}
+                onChange={(e) => setExportPeriod(e.target.value)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800"
+              >
+                {availablePeriods.map((c) => (
+                  <option key={c.periodYm} value={c.periodYm}>
+                    {formatPeriodLabel(c.periodYm)} ({c.periodYm})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={busy || deltaPreview.length === 0}
+                onClick={() => void handleExecuteExport()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#107e3e] px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Commit &amp; Download CSV ({deltaPreview.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="trc-card overflow-hidden">
+              <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-[13px] font-semibold text-slate-900">
+                Pending Net-Delta Posting Lines ({formatPeriodLabel(exportPeriod)})
+              </div>
+              {deltaPreview.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Fully reconciled. Approve additional timesheets or unlock &amp; edit an exported month to generate adjustment/reversal lines.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2 font-semibold">Consultant</th>
+                      <th className="px-3 py-2 font-semibold">Object / Tariff</th>
+                      <th className="px-3 py-2 font-semibold">Posting</th>
+                      <th className="px-4 py-2 text-right font-semibold">Delta h</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {deltaPreview.map((l, idx) => (
+                      <tr key={idx}>
+                        <td className="px-4 py-2 font-medium text-slate-900">
+                          {l.employeeName} <span className="font-mono text-slate-400">({l.externalEmpId})</span>
+                        </td>
+                        <td className="font-mono px-3 py-2 text-slate-700">
+                          {l.costObjectCode} · {l.serviceCode}
+                          {l.correctionPeriod && (
+                            <span className="ml-1.5 rounded bg-sky-100 px-1.5 py-0.2 font-sans text-[10px] font-semibold text-sky-900">
+                              {formatCorrectionBadge(l.correctionPeriod)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                              l.lineType === "REVERSAL"
+                                ? "bg-rose-100 text-rose-800"
+                                : l.lineType === "ADJUSTMENT"
+                                  ? "bg-amber-100 text-amber-900"
+                                  : "bg-emerald-50 text-emerald-800"
+                            }`}
+                          >
+                            {l.lineType}
+                          </span>
+                        </td>
+                        <td className="tabular-nums px-4 py-2 text-right font-bold">
+                          {l.hours > 0 ? `+${l.hours.toFixed(2)}` : l.hours.toFixed(2)} h
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="trc-card overflow-hidden">
+              <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-[13px] font-semibold text-slate-900">
+                Committed Immutable Batches ({batches.length})
+              </div>
+              <div className="divide-y divide-slate-100">
+                {batches.map((b) => (
+                  <div key={b.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
                     <div>
-                      <span className="font-mono font-bold text-slate-800">{code}</span>
-                      <span className="ml-2 text-slate-600">{RULE_LABELS[code]}</span>
+                      <div className="font-mono font-bold text-slate-900">{b.id}</div>
+                      <div className="text-slate-500">
+                        {formatLocalDateTime(b.exportedAt)} · {b.exportedBy}
+                      </div>
                     </div>
-                    <select
-                      value={params.ruleModes[code]}
-                      onChange={(e) => setParams({ ...params, ruleModes: { ...params.ruleModes, [code]: e.target.value as RuleMode } })}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold"
-                    >
-                      <option value="ERROR">ERROR</option>
-                      <option value="WARNING">WARNING</option>
-                      <option value="OFF">OFF</option>
-                    </select>
+                    <div className="text-right">
+                      <div className="tabular-nums font-bold text-slate-900">
+                        <HoursWithPrecision hours={b.totalHoursDelta} />
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {b.lineCount} {b.lineCount === 1 ? "line" : "lines"}
+                      </div>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
 
-            <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-              <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-3 text-xs font-semibold text-slate-800">
-                <History className="h-4 w-4 text-brand" /> Immutable Audit Events
+      {/* SECTION 4: FULL-WIDTH PERIOD CALENDAR & DEADLINES */}
+      {section === "CUTOFFS" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              Click Edit to adjust deadlines, or close/reopen a period in 1 click ({bootstrap.tenant.holidayCountry} holiday calendar).
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextYm = `${initYear}01`;
+                  const proposed = proposeWorkingDayCutoffs(nextYm, bootstrap.tenant.holidayCountry);
+                  setCutoffPeriod(nextYm);
+                  setConsultantCutoff(proposed.consultantCutoff);
+                  setApproverCutoff(proposed.approverCutoff);
+                  setCutoffOpen(true);
+                  setCutoffModalOpen(true);
+                }}
+                className="btn-brand inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Period
+              </button>
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="number"
+                  aria-label="Year to initialize"
+                  value={initYear}
+                  onChange={(e) => setInitYear(Number(e.target.value))}
+                  className="w-20 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleInitYear()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" /> Initialize Year (12 Months)
+                </button>
               </div>
-              <div className="max-h-[480px] divide-y divide-slate-100 overflow-y-auto">
+            </div>
+          </div>
+
+          <div className="trc-card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-[14px] font-semibold text-slate-900">Period deadlines ({filteredCutoffs.length})</h2>
+                <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-xs font-semibold">
+                  {cutoffYears.map((y) => (
+                    <button
+                      key={y}
+                      type="button"
+                      onClick={() => setCutoffYearFilter(y)}
+                      className={`rounded px-2.5 py-0.5 transition ${
+                        cutoffYearFilter === y ? "btn-brand" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {y === "ALL" ? "All years" : y}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={cutoffSearch}
+                  onChange={(e) => setCutoffSearch(e.target.value)}
+                  placeholder="Filter period..."
+                  className="w-48 rounded-md border border-slate-300 bg-white py-1 pr-3 pl-8 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[12.5px]">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold">Period</th>
+                    <th className="px-4 py-2.5 font-semibold">Consultant deadline</th>
+                    <th className="px-4 py-2.5 font-semibold">Team Lead deadline</th>
+                    <th className="px-4 py-2.5 font-semibold">Effective Status</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredCutoffs.map((c) => {
+                    const effectiveStatus = !c.isOpen
+                      ? { label: "Closed (manual)", cls: "bg-slate-600 text-white" }
+                      : todayIso > c.approverCutoff
+                        ? { label: "Deadlines passed", cls: "bg-[#bb0000] text-white" }
+                        : todayIso > c.consultantCutoff
+                          ? { label: "Consultant deadline passed", cls: "bg-[#e9730c] text-white" }
+                          : { label: "Open", cls: "bg-[#107e3e] text-white" };
+                    return (
+                      <tr key={c.periodYm} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2.5 font-semibold text-slate-900">
+                          {formatPeriodLabel(c.periodYm)}{" "}
+                          <span className="font-mono text-xs font-normal text-slate-400">({c.periodYm})</span>
+                        </td>
+                        <td className="font-mono px-4 py-2.5 font-semibold text-slate-800">{c.consultantCutoff}</td>
+                        <td className="font-mono px-4 py-2.5 text-slate-700">{c.approverCutoff}</td>
+                        <td className="px-4 py-2.5">
+                          <span className={`inline-flex rounded px-2 py-0.5 text-[11px] font-semibold ${effectiveStatus.cls}`}>
+                            {effectiveStatus.label}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCutoffPeriod(c.periodYm);
+                                setConsultantCutoff(c.consultantCutoff);
+                                setApproverCutoff(c.approverCutoff);
+                                setCutoffOpen(c.isOpen);
+                                setCutoffModalOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Edit3 className="h-3 w-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleQuickToggleCutoff(c)}
+                              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-semibold ${
+                                c.isOpen
+                                  ? "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                                  : "bg-[#107e3e] text-white hover:bg-emerald-800"
+                              }`}
+                            >
+                              {c.isOpen ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                              {c.isOpen ? "Close" : "Reopen"}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 5: SETTINGS & GOVERNANCE RULES WITH INFO POPOVERS + STICKY SAVE BAR */}
+      {section === "PARAMS" && (
+        <div className="space-y-4">
+          <div className="grid gap-4 lg:grid-cols-12">
+            <div className="space-y-4 lg:col-span-7">
+              <div className="trc-form-card space-y-3 p-4">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-slate-900">Approval &amp; Bulk Upload Permissions</h2>
+                  <p className="text-xs text-slate-500">Changes apply immediately after clicking Save Settings below.</p>
+                </div>
+
+                {/* Toggle 1: ALLOW_TL_UNAPPROVE */}
+                <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                      <span>Allow Team Leads to Unapprove</span>
+                      <InfoPopover
+                        title="Allow Team Leads to Unapprove"
+                        techKey="allowApproverUnapprove"
+                        body="Controls whether Team Leads can unapprove an approved timesheet back to Released until the Team Lead deadline. When switched off, only administrators can unapprove approved timesheets, and Team Leads see the button greyed out as disabled by admin."
+                      />
+                    </div>
+                    <p className="mt-0.5 text-slate-500">
+                      Lets Team Leads unapprove an approved timesheet back to Released. When off, only admins can unlock.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={params.allowApproverUnapprove}
+                    onChange={(e) => setParams({ ...params, allowApproverUnapprove: e.target.checked })}
+                    className="h-4 w-4 shrink-0 rounded accent-[var(--brand-primary)]"
+                  />
+                </div>
+
+                {/* Toggle 2: ALLOW_TL_BULK_UPLOAD */}
+                <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                      <span>Allow Team Leads to Bulk Upload Timesheets</span>
+                      <InfoPopover
+                        title="Allow Team Leads to Bulk Upload Timesheets"
+                        techKey="allowApproverBulkUpload"
+                        body="Controls whether Team Leads can upload spreadsheets into empty or Draft months for consultants, or restore a Draft for another consultant. When switched off, the Bulk upload tab stays visible in the header as disabled by admin and uploads are blocked on the server."
+                      />
+                    </div>
+                    <p className="mt-0.5 text-slate-500">
+                      Lets Team Leads bulk import CSV/Excel timesheets and restore Drafts for consultants. On by default.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={params.allowApproverBulkUpload}
+                    onChange={(e) => setParams({ ...params, allowApproverBulkUpload: e.target.checked })}
+                    className="h-4 w-4 shrink-0 rounded accent-[var(--brand-primary)]"
+                  />
+                </div>
+
+                {/* Toggle 3: ALLOW_ADMIN_SUPER_APPROVE */}
+                <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                      <span>Allow Force Approve (above PO budget)</span>
+                      <InfoPopover
+                        title="Allow Force Approve (above PO budget)"
+                        techKey="allowAdminSuperApprove"
+                        body="Allows administrators to approve a timesheet on the Timesheets tab even when it exceeds the consultant's purchase order budget. When switched off, the button remains visible but disabled. Never available to Team Leads or consultants."
+                      />
+                    </div>
+                    <p className="mt-0.5 text-slate-500">
+                      Admin-only override bypassing PO balance cap when approved exceptions occur.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={params.allowAdminSuperApprove}
+                    onChange={(e) => setParams({ ...params, allowAdminSuperApprove: e.target.checked })}
+                    className="h-4 w-4 shrink-0 rounded accent-[var(--brand-primary)]"
+                  />
+                </div>
+
+                {/* Numeric thresholds */}
+                <div className="grid gap-3 pt-1 sm:grid-cols-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-1 font-semibold text-slate-800">
+                      <span>Low PO warn (h)</span>
+                      <InfoPopover
+                        title="Low PO balance warning"
+                        techKey="lowPoWarnHours"
+                        body="Remaining PO hours threshold below which the orange Low PO balance warning appears for consultants, Team Leads, and administrators."
+                      />
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      value={params.lowPoWarnHours}
+                      onChange={(e) => setParams({ ...params, lowPoWarnHours: Number(e.target.value) })}
+                      className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-right font-mono"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1 font-semibold text-slate-800">
+                      <span>Daily cap (h)</span>
+                      <InfoPopover
+                        title="Soft / Configurable Daily Cap"
+                        techKey="maxDailyHours"
+                        body="Configurable daily hours ceiling evaluated by Rule R3 (in addition to the hard physical 24.00 h/day ceiling which can never be bypassed)."
+                      />
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={24}
+                      value={params.maxDailyHours}
+                      onChange={(e) => setParams({ ...params, maxDailyHours: Number(e.target.value) })}
+                      className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-right font-mono"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1 font-semibold text-slate-800">
+                      <span>No-PO Policy</span>
+                      <InfoPopover
+                        title="Missing PO Budget Policy"
+                        techKey="noPoPolicy"
+                        body="Choose whether releasing or approving a month with no PO budget assigned emits a warning (WARN_NO_PO) or blocks submission (BLOCK_NO_PO)."
+                      />
+                    </div>
+                    <select
+                      value={params.noPoPolicy}
+                      onChange={(e) =>
+                        setParams({ ...params, noPoPolicy: e.target.value as SystemParameters["noPoPolicy"] })
+                      }
+                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium"
+                    >
+                      <option value="WARN_NO_PO">Warn only</option>
+                      <option value="BLOCK_NO_PO">Block release/approve</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="trc-card overflow-hidden">
+                <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-[13px] font-semibold text-slate-900">
+                  Validation Rules Matrix (R1..R9)
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {(Object.keys(RULE_LABELS) as RuleCode[]).map((code) => (
+                    <div key={code} className="flex items-center justify-between px-4 py-2 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-slate-900">{code}</span>
+                        <span className="ml-2 text-slate-700">{RULE_LABELS[code]}</span>
+                      </div>
+                      <select
+                        value={params.ruleModes[code]}
+                        onChange={(e) =>
+                          setParams({ ...params, ruleModes: { ...params.ruleModes, [code]: e.target.value as RuleMode } })
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold"
+                      >
+                        <option value="ERROR">ERROR</option>
+                        <option value="WARNING">WARNING</option>
+                        <option value="OFF">OFF</option>
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="trc-card flex flex-col overflow-hidden lg:col-span-5">
+              <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-[13px] font-semibold text-slate-900">
+                <History className="h-4 w-4 text-brand" /> Immutable Audit Events ({auditEvents.length})
+              </div>
+              <div className="max-h-[560px] divide-y divide-slate-100 overflow-y-auto">
                 {auditEvents.map((ev) => (
-                  <div key={ev.id} className="px-4 py-3 text-xs">
+                  <div key={ev.id} className="px-4 py-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-800">{ev.action}</span>
-                      <span className="font-mono text-[10px] text-slate-400">{ev.createdAt.slice(0, 19).replace("T", " ")}</span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-800">
+                        {ev.action}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400">{formatLocalDateTime(ev.createdAt)}</span>
                     </div>
                     <div className="mt-1 text-slate-700">
                       <strong>{ev.actorName}</strong> · <span className="font-mono text-slate-500">{ev.entityId}</span>
@@ -1211,72 +1405,372 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
               </div>
             </div>
           </div>
-        </>
+
+          {/* TRACE-STYLE STICKY SETTINGS SAVE/DISCARD FOOTER */}
+          <div className="no-print sticky bottom-3 z-30 flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white px-4 py-2.5 shadow-md">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              {paramsDirty ? (
+                <span className="inline-flex items-center gap-1.5 text-amber-800">
+                  <AlertTriangle className="h-4 w-4 text-amber-600" /> Unsaved changes
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-[#107e3e]">
+                  <CheckCircle2 className="h-4 w-4" /> All settings saved
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!paramsDirty || busy}
+                onClick={() => setParams(bootstrap.systemParameters)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Discard Changes
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveParams()}
+                className="btn-brand inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
+              >
+                <Save className="h-3.5 w-3.5" /> Save Settings
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* BULK EXCEL PO PASTE MODAL */}
-      {bulkOpen && (
+      {/* SECTION 6: SAFETY NET (ISOLATED EMERGENCY REPAIR) */}
+      {section === "SAFETY_NET" && (
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-md border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              Emergency action, not part of the monthly routine. Use only to rebuild one consultant month from their original submitted snapshot after a coding incident.
+            </span>
+          </div>
+
+          <div className="trc-form-card trc-form-card-danger space-y-4 p-5">
+            <div>
+              <h2 className="text-[15px] font-semibold text-slate-900">Rebuild one consultant month</h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Rebuilds the Team Lead working copy and weighted PO totals of a Released or Correction Requested month directly from the consultant&apos;s immutable submitted snapshot. Current working hours are backed up automatically into Version History.
+              </p>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-3 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700">Consultant</label>
+                <select
+                  value={replayUserId}
+                  onChange={(e) => setReplayUserId(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-medium"
+                >
+                  {bootstrap.users
+                    .filter((u) => u.active)
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.fullName} ({u.externalEmpId})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">Accounting Period</label>
+                <select
+                  value={replayPeriod}
+                  onChange={(e) => setReplayPeriod(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-medium"
+                >
+                  {availablePeriods.map((c) => (
+                    <option key={c.periodYm} value={c.periodYm}>
+                      {formatPeriodLabel(c.periodYm)} ({c.periodYm})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">Mandatory Audit Reason</label>
+                <input
+                  type="text"
+                  value={replayReason}
+                  onChange={(e) => setReplayReason(e.target.value)}
+                  placeholder="Why is a Safety Net rebuild needed?"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            {replayPreview && (
+              <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>
+                    Current status: <StatusBadge status={replayPreview.header.status} editedByApprover={replayPreview.header.editedByApprover} />
+                  </span>
+                  <span>
+                    Submitted snapshot lines: <strong>{replayPreview.submittedSnapshot.length}</strong>
+                  </span>
+                  <span>
+                    Current active hours: <strong><HoursWithPrecision hours={replayPreview.baseTotal} /></strong>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  !replayReason.trim() ||
+                  !replayPreview ||
+                  (replayPreview.header.status !== "RELEASED" && replayPreview.header.status !== "CORRECTION_REQ") ||
+                  replayPreview.submittedSnapshot.length === 0
+                }
+                onClick={() => void handleExecuteSafetyNetReplay()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#bb0000] px-4 py-2 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-40"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Rebuild from released hours
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADD / EDIT SINGLE PO MODAL */}
+      {poModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => setBulkOpen(false)}
+          onClick={() => setPoModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Consultant PO Budget"
+        >
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveSinglePo();
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="modal-surface w-full max-w-md space-y-3 rounded-lg border border-slate-200 bg-white p-5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold text-slate-900">
+                Consultant PO Budget ({formatPeriodLabel(poPeriod)})
+              </h3>
+              <button type="button" onClick={() => setPoModalOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label htmlFor="po-modal-cons" className="font-semibold text-slate-700">Consultant</label>
+              <select
+                id="po-modal-cons"
+                value={singleUserId}
+                onChange={(e) => setSingleUserId(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
+              >
+                {bootstrap.users.filter((u) => u.active).map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName} ({u.externalEmpId})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label htmlFor="po-modal-ref" className="font-semibold text-slate-700">PO Reference</label>
+                <input
+                  id="po-modal-ref"
+                  type="text"
+                  value={singlePoNum}
+                  onChange={(e) => setSinglePoNum(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label htmlFor="po-modal-line" className="font-semibold text-slate-700">PO Line</label>
+                <input
+                  id="po-modal-line"
+                  type="text"
+                  value={singlePoItem}
+                  onChange={(e) => setSinglePoItem(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="po-modal-hours" className="font-semibold text-slate-700">Allocated Hours</label>
+              <input
+                ref={poHoursInputRef}
+                id="po-modal-hours"
+                type="number"
+                min={0}
+                step="any"
+                value={singleHours}
+                onChange={(e) => setSingleHours(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-right font-mono"
+              />
+            </div>
+            {singlePoError && (
+              <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-rose-800 font-medium">
+                {singlePoError}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPoModalOpen(false)}
+                className="rounded-md border border-slate-300 px-3.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="btn-brand rounded-md px-4 py-1.5 font-semibold">
+                Save PO Allocation
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ADD / EDIT PERIOD DEADLINE MODAL */}
+      {cutoffModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => setCutoffModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Period Deadlines"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="modal-surface w-full max-w-md space-y-3 rounded-lg border border-slate-200 bg-white p-5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold text-slate-900">Edit Period Deadlines</h3>
+              <button type="button" onClick={() => setCutoffModalOpen(false)} className="rounded p-1 text-slate-400 hover:bg-slate-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700">Period (YYYYMM)</label>
+              <input
+                value={cutoffPeriod}
+                onChange={(e) => setCutoffPeriod(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700">Consultant Deadline</label>
+              <input
+                type="date"
+                value={consultantCutoff}
+                onChange={(e) => setConsultantCutoff(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700">Team Lead Deadline</label>
+              <input
+                type="date"
+                value={approverCutoff}
+                onChange={(e) => setApproverCutoff(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+              />
+            </div>
+            <label className="flex items-center gap-2 pt-1 font-medium text-slate-800">
+              <input type="checkbox" checked={cutoffOpen} onChange={(e) => setCutoffOpen(e.target.checked)} />
+              Period Open for Submissions
+            </label>
+            <div className="flex justify-between gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const p = proposeWorkingDayCutoffs(cutoffPeriod, bootstrap.tenant.holidayCountry);
+                  setConsultantCutoff(p.consultantCutoff);
+                  setApproverCutoff(p.approverCutoff);
+                }}
+                className="rounded-md border border-slate-300 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Auto-Propose ({bootstrap.tenant.holidayCountry})
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCutoffModalOpen(false)}
+                  className="rounded-md border border-slate-300 px-3.5 py-1.5 font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSaveCutoff()}
+                  className="btn-brand rounded-md px-4 py-1.5 font-semibold"
+                >
+                  Save Period
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BULK PO EXCEL PASTE MODAL */}
+      {bulkPoOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => setBulkPoOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Bulk Paste PO Budgets"
         >
           <div
-            className="modal-surface flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white"
+            className="modal-surface flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Bulk Paste PO Budgets from Excel ({formatPeriodLabel(poPeriod)})</h3>
-                <p className="text-xs text-slate-500">Auto-detects TAB/CSV, EU decimals (184,50), duplicates, and unknown IDs with live dry-run diff.</p>
+                <h3 className="text-sm font-semibold text-slate-900">Bulk Paste PO Budgets ({formatPeriodLabel(poPeriod)})</h3>
+                <p className="text-xs text-slate-500">Auto-detects TAB/CSV, EU decimals (184,50), duplicates, and unknown IDs.</p>
               </div>
-              <button
-                type="button"
-                aria-label="Close bulk PO modal"
-                onClick={() => setBulkOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
-              >
+              <button type="button" onClick={() => setBulkPoOpen(false)} className="rounded p-1.5 text-slate-400 hover:bg-slate-200/70">
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="po-bulk-textarea" className="text-xs text-slate-600">
-                  Pasted PO Rows - Columns: <code className="rounded bg-slate-100 px-1.5 py-0.5">EmployeeID [TAB] Hours [TAB] PONumber</code>
-                </label>
+            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-600">
+                  Columns: <code className="rounded bg-slate-100 px-1.5 py-0.5">EmployeeID [TAB] Hours [TAB] PONumber</code>
+                </span>
                 <button
                   type="button"
-                  onClick={() => setBulkText(EXCEL_SAMPLE)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-brand-soft px-3 py-1.5 text-xs font-semibold text-brand"
+                  onClick={() => setBulkPoText(EXCEL_SAMPLE)}
+                  className="inline-flex items-center gap-1 rounded bg-brand-soft px-2.5 py-1 font-semibold text-brand"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5" /> Load Realistic Excel Sample
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Load Sample
                 </button>
               </div>
-
               <textarea
-                id="po-bulk-textarea"
                 rows={6}
-                value={bulkText}
-                onChange={(e) => setBulkText(e.target.value)}
-                placeholder="Paste rows straight from Microsoft Excel…"
-                className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs focus:border-slate-400 focus:outline-none"
+                value={bulkPoText}
+                onChange={(e) => setBulkPoText(e.target.value)}
+                placeholder="Paste rows straight from Microsoft Excel..."
+                className="w-full rounded-md border border-slate-300 p-3 font-mono text-xs focus:border-[var(--brand-primary)] focus:outline-none"
               />
-
-              {bulkPreview.totalRows > 0 && (
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">Delimiter: <strong>{bulkPreview.delimiter}</strong></span>
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">Matched: {bulkPreview.matchedCount}</span>
-                    {bulkPreview.duplicateCount > 0 && <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800">Duplicates: {bulkPreview.duplicateCount}</span>}
-                    {bulkPreview.unknownCount > 0 && <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">Unknown: {bulkPreview.unknownCount}</span>}
-                    {bulkPreview.invalidCount > 0 && <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">Invalid: {bulkPreview.invalidCount}</span>}
+              {bulkPoPreview.totalRows > 0 && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    <span className="rounded bg-slate-100 px-2 py-0.5">Delimiter: <strong>{bulkPoPreview.delimiter}</strong></span>
+                    <span className="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">Matched: {bulkPoPreview.matchedCount}</span>
+                    {bulkPoPreview.duplicateCount > 0 && <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">Duplicates: {bulkPoPreview.duplicateCount}</span>}
+                    {bulkPoPreview.unknownCount > 0 && <span className="rounded bg-rose-100 px-2 py-0.5 font-semibold text-rose-700">Unknown: {bulkPoPreview.unknownCount}</span>}
                   </div>
-                  <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200">
+                  <div className="max-h-52 overflow-y-auto rounded-md border border-slate-200">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-slate-500">
+                      <thead className="bg-slate-50 text-slate-600">
                         <tr>
                           <th className="px-3 py-2">Emp ID</th>
                           <th className="px-3 py-2">Consultant</th>
@@ -1285,7 +1779,7 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {bulkPreview.rows.map((r) => (
+                        {bulkPoPreview.rows.map((r) => (
                           <tr key={`${r.lineNumber}-${r.externalEmpId}`}>
                             <td className="font-mono px-3 py-1.5 font-semibold">{r.externalEmpId}</td>
                             <td className="px-3 py-1.5 text-slate-700">{r.employeeName ?? r.error}</td>
@@ -1294,8 +1788,12 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                             </td>
                             <td className="px-3 py-1.5">
                               <span
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                  r.status === "NEW" || r.status === "UPDATE" ? "bg-emerald-50 text-emerald-700" : r.status === "DUPLICATE" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-700"
+                                className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                  r.status === "NEW" || r.status === "UPDATE"
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : r.status === "DUPLICATE"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-rose-100 text-rose-700"
                                 }`}
                               >
                                 {r.status}
@@ -1309,25 +1807,24 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 </div>
               )}
             </div>
-
-            <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">
-              <button type="button" onClick={() => setBulkOpen(false)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium">
+            <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <button type="button" onClick={() => setBulkPoOpen(false)} className="rounded-md border border-slate-300 bg-white px-4 py-1.5 text-xs font-medium">
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={busy || bulkPreview.matchedCount === 0}
-                onClick={handleCommitBulkPo}
-                className="btn-brand rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
+                disabled={busy || bulkPoPreview.matchedCount === 0}
+                onClick={() => void handleCommitBulkPo()}
+                className="btn-brand rounded-md px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
               >
-                Confirm Import ({bulkPreview.matchedCount} rows)
+                Confirm Import ({bulkPoPreview.matchedCount} rows)
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* MANDATORY AUDIT REASON MODAL FOR 1-CLICK ADMIN OVERRIDES (Feature 7) */}
+      {/* MANDATORY AUDIT REASON MODAL FOR ADMIN OVERRIDES */}
       {pendingAction && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
@@ -1337,13 +1834,13 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
           aria-label="Confirm Audited Override"
         >
           <div
-            className="modal-surface w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5"
+            className="modal-surface w-full max-w-md rounded-lg border border-slate-200 bg-white p-5"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-bold text-slate-900">
-              Confirm Audited Override: {pendingAction.action.replace(/_/g, " ")}
+            <h3 className="text-sm font-semibold text-slate-900">
+              Confirm Admin Action: {pendingAction.action.replace(/_/g, " ")}
             </h3>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 text-xs text-slate-600">
               Target: <strong>{pendingAction.row.employeeName}</strong> ({pendingAction.row.externalEmpId}) ·{" "}
               <strong>{formatPeriodLabel(pendingAction.row.periodYm)}</strong>
             </p>
@@ -1354,23 +1851,23 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
                 autoFocus
                 value={actionReason}
                 onChange={(e) => setActionReason(e.target.value)}
-                placeholder="Explain why this administrative override is required…"
-                className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs focus:border-slate-400 focus:outline-none"
+                placeholder="Explain why this administrative action is required..."
+                className="mt-1.5 w-full rounded-md border border-slate-300 p-2.5 text-xs focus:border-[var(--brand-primary)] focus:outline-none"
               />
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setPendingAction(null)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 disabled={busy || !actionReason.trim()}
-                onClick={handleConfirmAdminAction}
-                className="btn-brand rounded-lg px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
+                onClick={() => void handleConfirmAdminAction()}
+                className="btn-brand rounded-md px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
               >
                 Execute Override
               </button>
@@ -1379,276 +1876,33 @@ export function AdminView({ adapter, bootstrap, actorId, section, onRefreshBoots
         </div>
       )}
 
-      {/* ADMIN BULK TIMESHEET CSV / EXCEL UPLOAD MODAL (Feature 6) */}
-      {tsBulkOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => setTsBulkOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Bulk Upload Timesheets"
-        >
-          <div
-            className="modal-surface flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Bulk Upload Timesheets (CSV / Excel Paste)</h3>
-                <p className="text-xs text-slate-500">
-                  Auto-detects Daily or Monthly Matrix (D01..D31) templates, TAB/semicolon/comma delimiters, EU decimals (7,50), hh:mm (7:30), and prior-month corrections.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close bulk upload modal"
-                onClick={() => setTsBulkOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {/* 4-STEP BULK UPLOAD WIZARD */}
+      <BulkUploadWizardModal
+        open={bulkWizardOpen}
+        adapter={adapter}
+        bootstrap={bootstrap}
+        actorId={actorId}
+        actorRole="ADMIN"
+        onClose={() => setBulkWizardOpen(false)}
+        onCompleted={() => void Promise.all([loadData(), loadUnlockRows()])}
+        onToast={onToast}
+      />
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              {/* Upload Controls & Options */}
-              <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs md:grid-cols-3">
-                <div>
-                  <label className="font-semibold text-slate-700">Upload CSV / TXT File</label>
-                  <input
-                    type="file"
-                    accept=".csv,.txt,.tsv"
-                    onChange={(e) => {
-                      handleBulkTsFileUpload(e.target.files?.[0]);
-                      e.target.value = "";
-                    }}
-                    className="mt-1.5 block w-full text-[11px] text-slate-600 file:mr-2 file:rounded-lg file:border file:border-slate-200 file:bg-white file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-slate-700">Target Action</label>
-                  <select
-                    value={tsBulkAction}
-                    onChange={(e) => setTsBulkAction(e.target.value as "SAVE_DRAFT" | "SAVE_AND_RELEASE")}
-                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-800"
-                  >
-                    <option value="SAVE_DRAFT">Save as Draft</option>
-                    <option value="SAVE_AND_RELEASE">Save &amp; Release (Freeze Snapshot)</option>
-                  </select>
-                </div>
-                <div className="flex flex-col justify-between">
-                  <label className="flex cursor-pointer items-center gap-2 pt-1 font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={tsBulkSkipLocked}
-                      onChange={(e) => setTsBulkSkipLocked(e.target.checked)}
-                      className="rounded"
-                    />
-                    Skip Locked Months (Approved / Released)
-                  </label>
-                  <div className="mt-1.5 flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTsBulkText(generateBulkTimesheetDailyTemplateCsv().replace(/^\uFEFF/, ""));
-                        setTsBulkResult(null);
-                      }}
-                      className="rounded-lg bg-brand-soft px-2.5 py-1 text-[11px] font-semibold text-brand"
-                    >
-                      Load Daily Sample
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTsBulkText(generateBulkTimesheetMatrixTemplateCsv().replace(/^\uFEFF/, ""));
-                        setTsBulkResult(null);
-                      }}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      Load Matrix Sample
-                    </button>
-                  </div>
-                </div>
-              </div>
+      {/* VERSION HISTORY DRAWER */}
+      <VersionHistoryModal
+        open={historyTarget !== null}
+        adapter={adapter}
+        bootstrap={bootstrap}
+        userId={historyTarget?.userId ?? ""}
+        periodYm={historyTarget?.periodYm ?? unlockPeriod}
+        actorId={actorId}
+        actorRole="ADMIN"
+        onClose={() => setHistoryTarget(null)}
+        onRestored={() => void Promise.all([loadData(), loadUnlockRows()])}
+        onToast={onToast}
+      />
 
-              <textarea
-                rows={6}
-                value={tsBulkText}
-                onChange={(e) => {
-                  setTsBulkText(e.target.value);
-                  setTsBulkResult(null);
-                }}
-                placeholder="Paste Daily or Monthly Matrix CSV/Excel rows here, or upload a .csv file above..."
-                className="w-full rounded-xl border border-slate-200 p-3 font-mono text-xs focus:border-slate-400 focus:outline-none"
-              />
-
-              {/* Dry-Run Summary & Preview */}
-              {(tsBulkPreview.groups.length > 0 || tsBulkPreview.globalErrors.length > 0) && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
-                      Template: <strong>{tsBulkPreview.templateType}</strong>
-                    </span>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
-                      Delimiter: <strong>{tsBulkPreview.delimiter}</strong>
-                    </span>
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
-                      Valid Consultant-Months: {tsBulkPreview.validGroupCount}
-                    </span>
-                    {tsBulkPreview.errorGroupCount > 0 && (
-                      <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">
-                        Groups with Errors: {tsBulkPreview.errorGroupCount}
-                      </span>
-                    )}
-                    {tsBulkPreview.globalErrors.length > 0 && (
-                      <span className="rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-700">
-                        Line Errors: {tsBulkPreview.globalErrors.length}
-                      </span>
-                    )}
-                  </div>
-
-                  {tsBulkPreview.globalErrors.length > 0 && (
-                    <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
-                      <div className="font-semibold">Unmatched / Invalid Rows (excluded from import):</div>
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                        {tsBulkPreview.globalErrors.slice(0, 10).map((e, i) => (
-                          <li key={i}>{e.message}</li>
-                        ))}
-                      </ul>
-                      {tsBulkPreview.globalErrors.length > 10 && (
-                        <div className="mt-1.5 font-semibold text-rose-800">
-                          + {tsBulkPreview.globalErrors.length - 10} more line error(s) not shown.
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {tsBulkPreview.groups.length > 0 && (
-                    <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 text-slate-500">
-                          <tr>
-                            <th className="px-3 py-2 font-semibold">Consultant</th>
-                            <th className="px-3 py-2 font-semibold">Period</th>
-                            <th className="px-3 py-2 text-right font-semibold">Lines</th>
-                            <th className="px-3 py-2 text-right font-semibold">Total h</th>
-                            <th className="px-3 py-2 font-semibold">Dry-Run Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {tsBulkPreview.groups.map((g) => (
-                            <tr key={g.key} className={g.valid ? "" : "bg-rose-50/40"}>
-                              <td className="px-3 py-2">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-semibold text-slate-900">{g.employeeName}</span>
-                                  <span className="font-mono text-[11px] text-slate-400">({g.externalEmpId})</span>
-                                  {g.correctionPeriods.map((cp) => (
-                                    <span
-                                      key={cp}
-                                      className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800"
-                                    >
-                                      {formatCorrectionBadge(cp)}
-                                    </span>
-                                  ))}
-                                </div>
-                              </td>
-                              <td className="font-mono px-3 py-2 font-semibold text-slate-700">{g.periodYm}</td>
-                              <td className="tabular-nums px-3 py-2 text-right">{g.lineCount}</td>
-                              <td className="tabular-nums px-3 py-2 text-right font-semibold">{g.totalHours.toFixed(2)} h</td>
-                              <td className="px-3 py-2">
-                                {g.valid ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                                    <CheckCircle2 className="h-3 w-3" /> Ready
-                                  </span>
-                                ) : (
-                                  <div className="space-y-0.5 text-[11px] text-rose-700">
-                                    {g.errors.map((err, idx) => (
-                                      <div key={idx}>{err}</div>
-                                    ))}
-                                  </div>
-                                )}
-                                {g.warnings.length > 0 && (
-                                  <div className="mt-0.5 text-[11px] text-amber-700">{g.warnings.join(" ")}</div>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Commit Result Summary */}
-              {tsBulkResult && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs">
-                  <div className="font-bold text-emerald-900">
-                    Commit Complete: {tsBulkResult.importedCount} imported, {tsBulkResult.skippedCount} skipped (locked)
-                  </div>
-                  <div className="mt-2 space-y-1">
-                    {tsBulkResult.results.map((r) => (
-                      <div key={`${r.userId}-${r.periodYm}`} className="flex items-center justify-between rounded-lg bg-white px-3 py-1.5">
-                        <span>
-                          <strong>{r.employeeName}</strong> ({r.externalEmpId}) · <span className="font-mono">{r.periodYm}</span>
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            r.status === "IMPORTED" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {r.message} ({r.baseHours.toFixed(2)} h)
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50 px-5 py-3">
-              <div className="text-[11px] text-slate-500">
-                {(tsBulkPreview.globalErrors.length > 0 || tsBulkPreview.errorGroupCount > 0) && (
-                  <span className="font-medium text-amber-800">
-                    Errored rows/groups are excluded; only the {tsBulkPreview.validGroupCount} valid group(s) will be committed.
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTsBulkOpen(false)}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium"
-                >
-                  Close
-                </button>
-                {tsBulkResult ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTsBulkText("");
-                      setTsBulkResult(null);
-                    }}
-                    className="btn-brand rounded-xl px-4 py-2 text-xs font-semibold"
-                  >
-                    Upload Another Batch
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy || tsBulkPreview.validGroupCount === 0}
-                    onClick={handleCommitBulkTimesheets}
-                    className="btn-brand whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-40"
-                  >
-                    Commit {tsBulkPreview.validGroupCount} Consultant-Month(s)
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Admin Slide-Over Inspection & Dual PDF Print Drawer */}
+      {/* INSPECTION & A4 PRINT DRAWER */}
       <InspectionModal
         open={inspectDetail !== null}
         detail={inspectDetail}

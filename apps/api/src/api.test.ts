@@ -635,4 +635,117 @@ describe("@taktsheet/api with ACID SQLite adapter", () => {
       adapter.close();
     }
   });
+
+  it("supports Version History, Restore, Bulk Preview, 3-Choice Upload, and 1-Click Run Undo via REST API", async () => {
+    const adapter = new SqliteStorageAdapter(":memory:", { mode: "demo" });
+    const app = buildServer(adapter);
+
+    try {
+      // 1. Fetch seeded Version History for Lucas Nov 2026
+      const verRes = await app.inject({ method: "GET", url: "/api/timesheets/u-cons-2/202611/versions" });
+      assert.equal(verRes.statusCode, 200);
+      const versions = verRes.json() as { id: string; versionNo: number; source: string; fingerprint: string }[];
+      assert.equal(versions.length, 2);
+      assert.equal(versions[0].source, "APPROVER_EDIT");
+
+      // 2. Restore v1 via POST /api/timesheets/restore
+      const tsRes = await app.inject({ method: "GET", url: "/api/timesheets/u-cons-2/202611" });
+      const ts = tsRes.json();
+      const restoreRes = await app.inject({
+        method: "POST",
+        url: "/api/timesheets/restore",
+        payload: {
+          userId: "u-cons-2",
+          periodYm: "202611",
+          versionId: versions[1].id,
+          expectedVersion: ts.header.version,
+          actorId: "u-lead-1",
+          actorRole: "APPROVER",
+          note: "API restore test"
+        }
+      });
+      assert.equal(restoreRes.statusCode, 200);
+      assert.equal(restoreRes.json().fingerprint, versions[1].fingerprint);
+
+      // 3. Bulk Preview (GREEN / ORANGE / RED)
+      const prevRes = await app.inject({
+        method: "POST",
+        url: "/api/bulk-upload/preview",
+        payload: {
+          actorId: "u-lead-1",
+          actorRole: "APPROVER",
+          targetAction: "SAVE_DRAFT",
+          items: [
+            { userId: "u-cons-4", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-3", serviceCode: "STD", hours: 6.705 }] },
+            { userId: "u-cons-1", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-1", serviceCode: "STD", hours: 8 }] },
+            { userId: "u-cons-1", periodYm: "202611", lines: [{ workDate: "2026-11-02", costObjectId: "co-1", serviceCode: "STD", hours: 8 }] }
+          ]
+        }
+      });
+      assert.equal(prevRes.statusCode, 200);
+      const prevGroups = prevRes.json() as { userId: string; periodYm: string; color: string }[];
+      assert.equal(prevGroups.find((g) => g.userId === "u-cons-4")?.color, "GREEN");
+      assert.equal(prevGroups.find((g) => g.userId === "u-cons-1" && g.periodYm === "202612")?.color, "ORANGE");
+      assert.equal(prevGroups.find((g) => g.userId === "u-cons-1" && g.periodYm === "202611")?.color, "RED");
+
+      // 4. Execute Draft bulk upload & Undo run in 1 click
+      const execRes = await app.inject({
+        method: "POST",
+        url: "/api/bulk-upload/execute",
+        payload: {
+          actorId: "u-lead-1",
+          actorRole: "APPROVER",
+          fileName: "api-dec.csv",
+          targetAction: "SAVE_DRAFT",
+          skipLockedMonths: true,
+          overwriteUserPeriods: [],
+          items: [
+            { userId: "u-cons-4", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-3", serviceCode: "STD", hours: 6.705 }] }
+          ]
+        }
+      });
+      assert.equal(execRes.statusCode, 200);
+      const execBody = execRes.json();
+      assert.ok(execBody.runId);
+      assert.equal(execBody.importedCount, 1);
+
+      const runsRes = await app.inject({ method: "GET", url: "/api/bulk-upload/runs" });
+      assert.equal(runsRes.statusCode, 200);
+      assert.equal(runsRes.json()[0].canUndo, true);
+
+      const undoRes = await app.inject({
+        method: "POST",
+        url: `/api/bulk-upload/runs/${execBody.runId}/undo`,
+        payload: { actorId: "u-lead-1", actorRole: "APPROVER" }
+      });
+      assert.equal(undoRes.statusCode, 200);
+      assert.equal(undoRes.json().status, "UNDONE");
+
+      // Verify 3-decimal value was reverted cleanly to 0
+      const afterUndoTs = await app.inject({ method: "GET", url: "/api/timesheets/u-cons-4/202612" });
+      assert.equal(afterUndoTs.json().baseTotal, 0);
+
+      // 5. Execute Choice 3: SAVE_RELEASE_APPROVE
+      const apprBulkRes = await app.inject({
+        method: "POST",
+        url: "/api/bulk-upload/execute",
+        payload: {
+          actorId: "u-lead-1",
+          actorRole: "APPROVER",
+          fileName: "api-dec-approve.csv",
+          targetAction: "SAVE_RELEASE_APPROVE",
+          skipLockedMonths: true,
+          items: [
+            { userId: "u-cons-4", periodYm: "202612", lines: [{ workDate: "2026-12-02", costObjectId: "co-3", serviceCode: "STD", hours: 7.867 }] }
+          ]
+        }
+      });
+      assert.equal(apprBulkRes.statusCode, 200);
+      assert.equal(apprBulkRes.json().results[0].resultingStatus, "APPROVED");
+      assert.equal(apprBulkRes.json().results[0].baseHours, 7.867);
+    } finally {
+      await app.close();
+      adapter.close();
+    }
+  });
 });

@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss()],
     define: {
       __TAKTSHEET_DEMO_ONLY__: JSON.stringify(isPages),
-      __TAKTSHEET_VERSION__: JSON.stringify("0.3.0")
+      __TAKTSHEET_VERSION__: JSON.stringify("0.4.0")
     },
     server: {
       port: 5173,

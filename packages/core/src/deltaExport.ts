@@ -1,4 +1,4 @@
-import { getServiceWeightMap, normalizeCorrectionPeriod, round2 } from "./math.js";
+import { getServiceWeightMap, normalizeCorrectionPeriod, round3 } from "./math.js";
 import type {
   CostObject,
   ExportBatch,
@@ -54,8 +54,8 @@ export function computeAccountingNetDelta(
       };
       const k = makeDeltaKey(keyObj);
       const prev = exportedTotals.get(k) ?? { ...keyObj, hours: 0, weightedHours: 0 };
-      prev.hours = round2(prev.hours + line.hours);
-      prev.weightedHours = round2(prev.weightedHours + line.weightedHours);
+      prev.hours = round3(prev.hours + line.hours);
+      prev.weightedHours = round3(prev.weightedHours + line.weightedHours);
       exportedTotals.set(k, prev);
     }
   }
@@ -80,8 +80,8 @@ export function computeAccountingNetDelta(
       const k = makeDeltaKey(keyObj);
       const w = weights.get(line.serviceCode) ?? 1;
       const prev = currentApprovedTotals.get(k) ?? { ...keyObj, hours: 0, weightedHours: 0 };
-      prev.hours = round2(prev.hours + round2(line.hours));
-      prev.weightedHours = round2(prev.weightedHours + round2(round2(line.hours) * w));
+      prev.hours = round3(prev.hours + round3(line.hours));
+      prev.weightedHours = round3(prev.weightedHours + round3(round3(line.hours) * w));
       currentApprovedTotals.set(k, prev);
     }
   }
@@ -95,11 +95,11 @@ export function computeAccountingNetDelta(
     const meta = currAcc ?? prevAcc!;
     const prev = prevAcc?.hours ?? 0;
     const curr = currAcc?.hours ?? 0;
-    const diff = round2(curr - prev);
+    const diff = round3(curr - prev);
     const prevWeighted = prevAcc?.weightedHours ?? 0;
     const currWeighted = currAcc?.weightedHours ?? 0;
-    const diffWeighted = round2(currWeighted - prevWeighted);
-    if (Math.abs(diff) < 0.005 && Math.abs(diffWeighted) < 0.005) continue;
+    const diffWeighted = round3(currWeighted - prevWeighted);
+    if (Math.abs(diff) < 0.0005 && Math.abs(diffWeighted) < 0.0005) continue;
 
     const { userId, costObjectId, serviceCode, correctionPeriod } = meta;
     const user = userMap.get(userId);

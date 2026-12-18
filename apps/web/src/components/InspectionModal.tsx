@@ -7,7 +7,7 @@ import {
   getPublicHolidays,
   isWeekend,
   normalizeCorrectionPeriod,
-  round2,
+  round3,
   type CostObject,
   type HolidayCountry,
   type OrgUnit,
@@ -135,9 +135,8 @@ export function InspectionModal({
     days,
     holidays,
     rows,
+    externalServiceRows,
     dailyTotals,
-    regularDailyTotals,
-    correctionDailyByPeriod,
     serviceTotals,
     diffs
   } = useMemo(() => {
@@ -146,9 +145,15 @@ export function InspectionModal({
         days: [] as string[],
         holidays: {} as Record<string, string>,
         rows: [] as MatrixRow[],
+        externalServiceRows: [] as {
+          key: string;
+          serviceCode: string;
+          serviceLabel: string;
+          correctionPeriod: string | null;
+          byDay: Record<string, number>;
+          total: number;
+        }[],
         dailyTotals: {} as Record<string, number>,
-        regularDailyTotals: {} as Record<string, number>,
-        correctionDailyByPeriod: [] as { periodYm: string; byDay: Record<string, number>; total: number }[],
         serviceTotals: {} as Record<string, number>,
         diffs: [] as ReturnType<typeof computeSnapshotDiff>
       };
@@ -157,11 +162,22 @@ export function InspectionModal({
     const dList = getDaysInMonth(detail.header.periodYm);
     const year = Number(detail.header.periodYm.slice(0, 4));
     const hols = getPublicHolidays(year, country);
+    const scLabelMap = new Map(serviceCodes.map((sc) => [sc.code, sc.label]));
+    const scOrderMap = new Map(serviceCodes.map((sc) => [sc.code, sc.sortOrder]));
 
     const rowMap = new Map<string, MatrixRow>();
+    const extMap = new Map<
+      string,
+      {
+        key: string;
+        serviceCode: string;
+        serviceLabel: string;
+        correctionPeriod: string | null;
+        byDay: Record<string, number>;
+        total: number;
+      }
+    >();
     const daySums: Record<string, number> = {};
-    const regDaySums: Record<string, number> = {};
-    const corrDayMap = new Map<string, { byDay: Record<string, number>; total: number }>();
 
     for (const line of detail.activeLines) {
       if (line.hours === 0) continue;
@@ -181,18 +197,26 @@ export function InspectionModal({
         };
         rowMap.set(key, entry);
       }
-      entry.byDay[line.workDate] = round2((entry.byDay[line.workDate] ?? 0) + line.hours);
-      entry.total = round2(entry.total + line.hours);
-      daySums[line.workDate] = round2((daySums[line.workDate] ?? 0) + line.hours);
+      entry.byDay[line.workDate] = round3((entry.byDay[line.workDate] ?? 0) + line.hours);
+      entry.total = round3(entry.total + line.hours);
+      daySums[line.workDate] = round3((daySums[line.workDate] ?? 0) + line.hours);
 
-      if (cp) {
-        const bucket = corrDayMap.get(cp) ?? { byDay: {}, total: 0 };
-        bucket.byDay[line.workDate] = round2((bucket.byDay[line.workDate] ?? 0) + line.hours);
-        bucket.total = round2(bucket.total + line.hours);
-        corrDayMap.set(cp, bucket);
-      } else {
-        regDaySums[line.workDate] = round2((regDaySums[line.workDate] ?? 0) + line.hours);
+      // v49 External-Safe Print grouping: Service Code (+ optional prior-month correction), zero internal cost object leakage
+      const extKey = `${line.serviceCode}|${cp ?? ""}`;
+      let extEntry = extMap.get(extKey);
+      if (!extEntry) {
+        extEntry = {
+          key: extKey,
+          serviceCode: line.serviceCode,
+          serviceLabel: scLabelMap.get(line.serviceCode) ?? line.serviceCode,
+          correctionPeriod: cp,
+          byDay: {},
+          total: 0
+        };
+        extMap.set(extKey, extEntry);
       }
+      extEntry.byDay[line.workDate] = round3((extEntry.byDay[line.workDate] ?? 0) + line.hours);
+      extEntry.total = round3(extEntry.total + line.hours);
     }
 
     const sortedRows = [...rowMap.values()].sort((a, b) => {
@@ -202,18 +226,21 @@ export function InspectionModal({
       return (a.correctionPeriod ?? "").localeCompare(b.correctionPeriod ?? "") || a.code.localeCompare(b.code);
     });
 
-    const correctionDaily = [...corrDayMap.entries()]
-      .sort(([a], [b]) => b.localeCompare(a))
-      .map(([periodYm, data]) => ({ periodYm, ...data }));
+    const sortedExtRows = [...extMap.values()].sort((a, b) => {
+      if (Boolean(a.correctionPeriod) !== Boolean(b.correctionPeriod)) {
+        return a.correctionPeriod ? 1 : -1;
+      }
+      const orderDiff = (scOrderMap.get(a.serviceCode) ?? 99) - (scOrderMap.get(b.serviceCode) ?? 99);
+      return orderDiff || (a.correctionPeriod ?? "").localeCompare(b.correctionPeriod ?? "");
+    });
 
     const diffList = computeSnapshotDiff(detail.submittedSnapshot, detail.workingLines, costObjects);
     return {
       days: dList,
       holidays: hols,
       rows: sortedRows,
+      externalServiceRows: sortedExtRows,
       dailyTotals: daySums,
-      regularDailyTotals: regDaySums,
-      correctionDailyByPeriod: correctionDaily,
       serviceTotals: calcServiceTotals(detail.activeLines, serviceCodes),
       diffs: diffList
     };
@@ -227,7 +254,6 @@ export function InspectionModal({
   if (!open || !detail) return null;
 
   const daysBookedCount = Object.values(dailyTotals).filter((v) => v > 0).length;
-  const regularTotal = round2(Object.values(regularDailyTotals).reduce((s, v) => s + v, 0));
 
   const printPortal = createPortal(
     <div className="taktsheet-print-portal">
@@ -281,18 +307,31 @@ export function InspectionModal({
           </div>
         </div>
 
-        {/* Print Mode 1: EXTERNAL-SAFE (DAILY TOTALS ONLY, ZERO INTERNAL CODES / TARIFFS / POs) */}
+        {/* Print Mode 1: EXTERNAL-SAFE (v49: GROUPED BY SERVICE CODE + PO REFERENCE, ZERO INTERNAL CODES) */}
         {printMode === "EXTERNAL" ? (
           <>
+            {detail.poBudget && (
+              <div className="flex items-baseline gap-3 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-[11px]">
+                <span className="font-bold uppercase tracking-wider text-slate-500">Purchase Order Reference:</span>
+                <span className="font-mono font-semibold text-slate-900">
+                  {detail.poBudget.poNumber} / {detail.poBudget.poItem}
+                </span>
+                {detail.header.submittedAt && (
+                  <span className="ml-auto text-slate-600">
+                    Released: <strong className="font-mono">{detail.header.submittedAt.slice(0, 10)}</strong>
+                  </span>
+                )}
+              </div>
+            )}
             <div className="rounded-lg border border-slate-300">
-              <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
-                Daily worked hours summary (internal project codes, cost centers &amp; tariffs redacted)
+              <div className="border-b border-slate-200 bg-slate-50 px-3 py-1.5 text-[10.5px] font-medium text-slate-600">
+                Daily worked hours by Service Code (internal project codes, cost centers &amp; internal orders redacted)
               </div>
               <table className="w-full table-fixed border-collapse text-[8.5px]">
                 <thead>
                   <tr className="bg-slate-50 text-slate-700">
-                    <th className="w-[104px] border-r border-b border-slate-300 px-2 py-1.5 text-left font-semibold">
-                      Summary
+                    <th className="w-[138px] border-r border-b border-slate-300 px-2 py-1.5 text-left font-semibold">
+                      Service Code
                     </th>
                     {days.map((d) => {
                       const dow = getDayOfWeekUtc(d);
@@ -316,56 +355,54 @@ export function InspectionModal({
                   </tr>
                 </thead>
                 <tbody>
-                  {correctionDailyByPeriod.length > 0 && (
-                    <tr className="border-b border-slate-200">
-                      <td className="border-r border-slate-300 px-2 py-2 font-medium text-slate-800">
-                        Current Month
-                      </td>
-                      {days.map((d) => {
-                        const val = regularDailyTotals[d];
-                        const isHol = Boolean(holidays[d]);
-                        const isWknd = isWeekend(d);
-                        return (
-                          <td
-                            key={d}
-                            className={`tabular-nums whitespace-nowrap border-r border-slate-200 px-[1px] py-2 text-center tracking-tight ${
-                              isHol ? "bg-amber-50/70" : isWknd ? "bg-slate-50" : ""
-                            } ${val ? "font-semibold text-slate-900" : "text-slate-300"}`}
-                          >
-                            {val ? formatCompactHours(val) : "-"}
-                          </td>
-                        );
-                      })}
-                      <td className="tabular-nums whitespace-nowrap bg-slate-50 px-1 py-2 text-right font-semibold text-slate-900">
-                        {regularTotal.toFixed(2)}
+                  {externalServiceRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={days.length + 2} className="px-3 py-4 text-center italic text-slate-400">
+                        No hours recorded for this period.
                       </td>
                     </tr>
+                  ) : (
+                    externalServiceRows.map((ext) => (
+                      <tr
+                        key={ext.key}
+                        className={`border-b border-slate-200 ${ext.correctionPeriod ? "bg-sky-50/60" : ""}`}
+                      >
+                        <td className="border-r border-slate-300 px-2 py-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="inline-block rounded border border-sky-200 bg-sky-50 px-1 py-0.2 font-mono text-[8px] font-bold text-brand">
+                              {ext.serviceCode}
+                            </span>
+                            <span className="truncate font-semibold text-slate-900">{ext.serviceLabel}</span>
+                          </div>
+                          {ext.correctionPeriod && (
+                            <span className="mt-0.5 inline-block rounded bg-sky-100 px-1 py-0.2 text-[7.5px] font-semibold text-sky-900">
+                              {formatCorrectionBadge(ext.correctionPeriod)}
+                            </span>
+                          )}
+                        </td>
+                        {days.map((d) => {
+                          const val = ext.byDay[d];
+                          const isHol = Boolean(holidays[d]);
+                          const isWknd = isWeekend(d);
+                          return (
+                            <td
+                              key={d}
+                              className={`tabular-nums whitespace-nowrap border-r border-slate-200 px-[1px] py-1.5 text-center tracking-tight ${
+                                ext.correctionPeriod ? "" : isHol ? "bg-amber-50/70" : isWknd ? "bg-slate-50" : ""
+                              } ${val ? "font-semibold text-slate-900" : "text-slate-300"}`}
+                            >
+                              {val ? formatCompactHours(val) : "-"}
+                            </td>
+                          );
+                        })}
+                        <td className="tabular-nums whitespace-nowrap bg-slate-50 px-1 py-1.5 text-right font-semibold text-slate-900">
+                          {ext.total.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
                   )}
-                  {correctionDailyByPeriod.map((corr) => (
-                    <tr key={corr.periodYm} className="border-b border-slate-200 bg-sky-50/60">
-                      <td className="border-r border-slate-300 px-2 py-2 font-medium text-sky-900">
-                        Adjustment ({formatPeriodLabel(corr.periodYm)})
-                      </td>
-                      {days.map((d) => {
-                        const val = corr.byDay[d];
-                        return (
-                          <td
-                            key={d}
-                            className={`tabular-nums whitespace-nowrap border-r border-slate-200 px-[1px] py-2 text-center tracking-tight ${
-                              val ? "font-semibold text-sky-900" : "text-slate-300"
-                            }`}
-                          >
-                            {val ? formatCompactHours(val) : "-"}
-                          </td>
-                        );
-                      })}
-                      <td className="tabular-nums whitespace-nowrap bg-sky-100/70 px-1 py-2 text-right font-semibold text-sky-900">
-                        {corr.total.toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
                   <tr className="bg-slate-100 font-bold text-slate-900">
-                    <td className="border-r border-t border-slate-300 px-2 py-2.5">
+                    <td className="border-r border-t border-slate-300 px-2 py-2">
                       Daily Total
                     </td>
                     {days.map((d) => {
@@ -373,13 +410,13 @@ export function InspectionModal({
                       return (
                         <td
                           key={d}
-                          className="tabular-nums whitespace-nowrap border-r border-t border-slate-300 px-[1px] py-2.5 text-center tracking-tight"
+                          className="tabular-nums whitespace-nowrap border-r border-t border-slate-300 px-[1px] py-2 text-center tracking-tight"
                         >
                           {val ? formatCompactHours(val) : ""}
                         </td>
                       );
                     })}
-                    <td className="tabular-nums whitespace-nowrap border-t border-slate-300 px-1 py-2.5 text-right">
+                    <td className="tabular-nums whitespace-nowrap border-t border-slate-300 px-1 py-2 text-right">
                       {detail.baseTotal.toFixed(2)}
                     </td>
                   </tr>
@@ -539,7 +576,7 @@ export function InspectionModal({
                           <td className="tabular-nums px-2.5 py-1 text-right">{base.toFixed(2)} h</td>
                           <td className="tabular-nums px-2.5 py-1 text-right text-slate-500">{sc.poWeight.toFixed(1)}x</td>
                           <td className="tabular-nums px-2.5 py-1 text-right font-semibold">
-                            {round2(base * sc.poWeight).toFixed(2)} h
+                            {round3(base * sc.poWeight).toFixed(2)} h
                           </td>
                         </tr>
                       );
@@ -901,7 +938,7 @@ export function InspectionModal({
                               <td className="tabular-nums px-3 py-1.5 text-right">{base.toFixed(2)} h</td>
                               <td className="tabular-nums px-3 py-1.5 text-right text-slate-400">{sc.poWeight.toFixed(1)}x</td>
                               <td className="tabular-nums px-3 py-1.5 text-right font-semibold text-slate-900">
-                                {round2(base * sc.poWeight).toFixed(2)} h
+                                {round3(base * sc.poWeight).toFixed(2)} h
                               </td>
                             </tr>
                           );

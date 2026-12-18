@@ -220,7 +220,8 @@ describe("@taktsheet/core deterministic engine", () => {
       [".5", 0.5],
       [",5", 0.5],
       ["0.25", 0.25],
-      ["7.876", 7.88]
+      ["7.876", 7.876],
+      ["6,705", 6.705]
     ] as const) {
       const res = parseDayHoursInput(raw);
       assert.equal(res.ok, true, `expected ${raw} to succeed`);
@@ -229,14 +230,14 @@ describe("@taktsheet/core deterministic engine", () => {
       assert.equal(res.convertedFromHm, false);
     }
 
-    // Strict hh:mm / 7u52 / 7h30m / 0:45
+    // Strict hh:mm / 7u52 / 7h30m / 0:45 (3-decimal precision)
     for (const [raw, expected] of [
       ["7:30", 7.5],
-      ["7:52", 7.87],
-      ["7u52", 7.87],
+      ["7:52", 7.867],
+      ["7u52", 7.867],
       ["7h30m", 7.5],
       ["0:45", 0.75],
-      ["08:05", 8.08]
+      ["08:05", 8.083]
     ] as const) {
       const res = parseDayHoursInput(raw);
       assert.equal(res.ok, true, `expected ${raw} to succeed`);
@@ -271,6 +272,8 @@ describe("@taktsheet/core deterministic engine", () => {
       "7:30m",
       "7:005",
       "7.5h",
+      "6.7051",
+      "6,7051",
       `${"9".repeat(310)}h`,
       `${"9".repeat(310)}:00`
     ]) {
@@ -481,7 +484,7 @@ describe("@taktsheet/core deterministic engine", () => {
     const elenaGroup = dailyPreview.groups.find((g) => g.externalEmpId === "EXT-1001");
     assert.ok(elenaGroup?.valid);
     assert.equal(elenaGroup.lineCount, 3);
-    assert.equal(elenaGroup.totalHours, 19.37); // 7.50 + 7.87 + 4.00
+    assert.equal(elenaGroup.totalHours, 19.367); // 7.500 + 7.867 + 4.000
     assert.deepEqual(elenaGroup.correctionPeriods, ["202611"]);
 
     // 2. Monthly Matrix Template (TAB-delimited Excel paste) with D01..D31, hh:mm, EU comma, invalid day D31 in Nov
@@ -833,5 +836,92 @@ describe("@taktsheet/core deterministic engine", () => {
     );
     const zeroBudget = await adapter.upsertPoBudget(DEFAULT_TENANT_ID, "u-cons-1", "202612", 0, "PO-2026-101", "L1", "u-admin-1");
     assert.equal(zeroBudget.allocatedHours, 0);
+  });
+
+  it("tracks full Version History, supports reversible Restore, Traffic-Light Bulk Preview, and 1-Click Draft Undo", async () => {
+    const adapter = new DemoStorageAdapter({ persistToBrowser: false });
+
+    // 1. Seeded Version History for Lucas Nov 2026 (Consultant Release + Team Lead Approver Edit)
+    const lucasVersions = await adapter.listTimesheetVersions(DEFAULT_TENANT_ID, "u-cons-2", "202611");
+    assert.equal(lucasVersions.length, 2);
+    assert.equal(lucasVersions[0].source, "APPROVER_EDIT");
+    assert.equal(lucasVersions[1].source, "RELEASE");
+
+    const lucasDetail = await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-2", "202611");
+    assert.ok(lucasDetail.fingerprint.length === 16);
+    assert.equal(lucasDetail.lastModifiedByOther?.actorName, "Marc Willems");
+
+    // 2. Approver restores Lucas's original v1 submission -> creates new RESTORE version (reversible!)
+    const restored = await adapter.restoreTimesheetVersion({
+      tenantId: DEFAULT_TENANT_ID,
+      userId: "u-cons-2",
+      periodYm: "202611",
+      versionId: lucasVersions[1].id,
+      expectedVersion: lucasDetail.header.version,
+      actorId: "u-lead-1",
+      actorRole: "APPROVER",
+      note: "Revert Saturday recoding"
+    });
+    assert.equal(restored.fingerprint, lucasVersions[1].fingerprint);
+    const lucasVersionsAfter = await adapter.listTimesheetVersions(DEFAULT_TENANT_ID, "u-cons-2", "202611");
+    assert.equal(lucasVersionsAfter[0].source, "RESTORE");
+    assert.equal(lucasVersionsAfter[0].sourceVersionNo, 1);
+
+    // 3. Traffic-Light Preview: u-cons-1/202612 is ORANGE (existing Draft), u-cons-4/202612 is GREEN (empty), u-cons-1/202611 is RED (Approved)
+    const preview = await adapter.previewBulkUpload(DEFAULT_TENANT_ID, "u-lead-1", "APPROVER", "SAVE_DRAFT", [
+      { userId: "u-cons-1", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-1", serviceCode: "STD", hours: 6.705 }] },
+      { userId: "u-cons-4", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-3", serviceCode: "STD", hours: 7.867 }] },
+      { userId: "u-cons-1", periodYm: "202611", lines: [{ workDate: "2026-11-02", costObjectId: "co-1", serviceCode: "STD", hours: 8 }] }
+    ]);
+    assert.equal(preview.find((g) => g.userId === "u-cons-1" && g.periodYm === "202612")?.color, "ORANGE");
+    assert.equal(preview.find((g) => g.userId === "u-cons-4" && g.periodYm === "202612")?.color, "GREEN");
+    assert.equal(preview.find((g) => g.userId === "u-cons-1" && g.periodYm === "202611")?.color, "RED");
+
+    // 4. Execute Draft bulk upload with explicit overwriteUserPeriods (only overwrite u-cons-4, skip u-cons-1 existing draft)
+    const elenaBefore = await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-1", "202612");
+    const bulkRes = await adapter.bulkUploadTimesheets({
+      tenantId: DEFAULT_TENANT_ID,
+      actorId: "u-lead-1",
+      actorRole: "APPROVER",
+      fileName: "dec-import.csv",
+      targetAction: "SAVE_DRAFT",
+      skipLockedMonths: true,
+      overwriteUserPeriods: [],
+      items: [
+        { userId: "u-cons-1", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-1", serviceCode: "STD", hours: 6.705 }] },
+        { userId: "u-cons-4", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-3", serviceCode: "STD", hours: 7.867 }] }
+      ]
+    });
+    assert.ok(bulkRes.runId);
+    assert.equal(bulkRes.importedCount, 1);
+    assert.equal(bulkRes.skippedCount, 1);
+    // Elena untouched, Thomas got exact 3-decimal 7.867 h
+    assert.equal((await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-1", "202612")).baseTotal, elenaBefore.baseTotal);
+    assert.equal((await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-4", "202612")).baseTotal, 7.867);
+
+    // 5. 1-Click Undo of Draft Bulk Run restores Thomas back to 0 h
+    const runs = await adapter.listBulkUploadRuns(DEFAULT_TENANT_ID);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].canUndo, true);
+    const undone = await adapter.undoBulkUploadRun(DEFAULT_TENANT_ID, runs[0].id, "u-lead-1", "APPROVER");
+    assert.equal(undone.status, "UNDONE");
+    assert.equal(undone.canUndo, false);
+    assert.equal((await adapter.getTimesheet(DEFAULT_TENANT_ID, "u-cons-4", "202612")).baseTotal, 0);
+
+    // 6. Disabling allowApproverBulkUpload blocks Team Lead bulk uploads
+    const params = await adapter.getSystemParameters(DEFAULT_TENANT_ID);
+    await adapter.saveSystemParameters(DEFAULT_TENANT_ID, { ...params, allowApproverBulkUpload: false }, "u-admin-1");
+    await assert.rejects(
+      () =>
+        adapter.bulkUploadTimesheets({
+          tenantId: DEFAULT_TENANT_ID,
+          actorId: "u-lead-1",
+          actorRole: "APPROVER",
+          targetAction: "SAVE_DRAFT",
+          skipLockedMonths: true,
+          items: [{ userId: "u-cons-4", periodYm: "202612", lines: [{ workDate: "2026-12-01", costObjectId: "co-3", serviceCode: "STD", hours: 8 }] }]
+        }),
+      /disabled by admin/i
+    );
   });
 });
