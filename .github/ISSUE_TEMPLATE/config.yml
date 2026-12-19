@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Commercial License, Pilot & Enterprise Packs (Bohan VOF)
+    url: https://github.com/djrien-ai/taktsheet/blob/main/COMMERCIAL_LICENSE.md
+    about: Request a self-hosted pilot, commercial license, white-label branding, SSO, or ERP connectors.
+  - name: Direct Email (djrien@me.com)
+    url: mailto:djrien@me.com?subject=TaktSheet%20Inquiry
+    about: Reach Rien Scheerlinck (Bohan VOF) directly for pilots, demos, or licensing questions.
